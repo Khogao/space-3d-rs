@@ -10,7 +10,7 @@
 <script type="module">
 import init, * as bindings from './space-3d-rs-2a13937041a27258.js';
 
-const wasm = await init({ module_or_path: './space-3d-rs-dd3d1eef6e1041fc_bg.wasm' });
+const wasm = await init({ module_or_path: './space-3d-rs-307cc8750aef43d_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -21,23 +21,24 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
 </script>
   <style>
     html, body {
-      margin: 0; padding: 0; width: 100%; height: 100%;
+      margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh;
       overflow: hidden; background: #040507;
       touch-action: none; -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none;
     }
     canvas {
-      position: fixed; inset: 0; width: 100% !important; height: 100% !important;
-      display: block; touch-action: none;
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      display: block; touch-action: none; outline: none;
     }
     #loading {
       position: fixed; inset: 0; display: flex; flex-direction: column;
       align-items: center; justify-content: center; gap: 10px;
-      background: #040507; color: #d4a853;
+      background: #040507; color: #d4a853; pointer-events: none;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
       z-index: 99;
     }
   </style>
-<link rel="modulepreload" href="./space-3d-rs-2a13937041a27258.js" crossorigin="anonymous" integrity="sha384-kr3E3VldgtauwnoShpht7t/KgbSoVfsfBCJWIaBaTbUqUcBCoAyXzRxh2at7hMlP"><link rel="preload" href="./space-3d-rs-dd3d1eef6e1041fc_bg.wasm" crossorigin="anonymous" integrity="sha384-aR/sEYdKmd0BXbjIgq9pjAXQHwjz8gMb6j2HQk0O2ENrCQy4qGF/rk6cKYbpL5ik" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./space-3d-rs-2a13937041a27258.js" crossorigin="anonymous" integrity="sha384-kr3E3VldgtauwnoShpht7t/KgbSoVfsfBCJWIaBaTbUqUcBCoAyXzRxh2at7hMlP"><link rel="preload" href="./space-3d-rs-307cc8750aef43d_bg.wasm" crossorigin="anonymous" integrity="sha384-Ra/bbsq+mM3PHpvVGQqkfnPbqtZL/y2NFQrLlSKK8yyTVs1c1VsK8SjmrRw5UxAi" as="fetch" type="application/wasm"></head>
 <body>
   <div id="loading">
     <div>SPACE 3D RS // RUST + WGPU</div>

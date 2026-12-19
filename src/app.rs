@@ -68,10 +68,26 @@ impl Space3DApp {
             render_state.renderer.write().callback_resources.insert(gpu);
         }
 
+        // Embed full-Vietnamese Be Vietnam Pro TTF directly inside Native & WASM binaries (zero □ tofu boxes on iPhone/macOS!)
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "be_vietnam_pro".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                "../assets/BeVietnamPro-Regular.ttf"
+            ))),
+        );
+        if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            prop.insert(0, "be_vietnam_pro".to_owned());
+        }
+        if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            mono.insert(0, "be_vietnam_pro".to_owned());
+        }
+        cc.egui_ctx.set_fonts(fonts);
+
         // Restrained observatory matte-charcoal theme
         let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(12, 14, 18, 224);
-        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(12, 14, 18, 220);
+        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 232);
+        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 228);
         visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36));
         cc.egui_ctx.set_visuals(visuals);
 
@@ -203,22 +219,33 @@ impl eframe::App for Space3DApp {
         let screen_rect = ctx.screen_rect();
         let is_mobile = screen_rect.width() < 760.0;
 
-        // Full-bleed 3D wgpu Canvas + Touch / Mouse Orbit & Logarithmic Pinch/Scroll Zoom
+        // Larger touch targets on iPhone / mobile so taps never miss!
+        ctx.style_mut(|s| {
+            s.spacing.interact_size.y = if is_mobile { 36.0 } else { 24.0 };
+            s.spacing.button_padding = if is_mobile { egui::vec2(10.0, 7.0) } else { egui::vec2(7.0, 4.0) };
+        });
+
+        // Full-bleed 3D wgpu Canvas + Touch / Mouse Orbit, Pinch Zoom & Tap-to-Pick 3D Bodies!
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(4, 5, 7)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
-                // Orbit 360° drag
-                if resp.dragged() {
+                // Orbit 360° drag (ignore 2-finger pinch so pinch only zooms cleanly on iPhone)
+                let multi_touch_active = ui.input(|i| i.multi_touch().is_some());
+                if resp.dragged() && !multi_touch_active {
                     let delta = resp.drag_delta();
                     self.cam_yaw -= (delta.x as f64) * 0.0065;
                     self.cam_pitch = (self.cam_pitch + (delta.y as f64) * 0.0065).clamp(-1.52, 1.52);
                 }
 
                 // Smooth logarithmic scroll + iPhone 2-finger pinch zoom!
-                let (scroll_y, pinch) = ui.input(|i| (i.raw_scroll_delta.y, i.zoom_delta()));
+                let (scroll_y, pinch) = ui.input(|i| {
+                    let mt_zoom = i.multi_touch().map(|mt| mt.zoom_delta).unwrap_or(1.0);
+                    let z = if (mt_zoom - 1.0).abs() > 0.001 { mt_zoom } else { i.zoom_delta() };
+                    (i.raw_scroll_delta.y, z)
+                });
                 if scroll_y.abs() > 0.1 {
                     let factor = (-scroll_y as f64 * 0.0028).exp();
                     self.desired_dist_ly = (self.desired_dist_ly * factor).clamp(0.00004, 240_000.0);
@@ -235,6 +262,44 @@ impl eframe::App for Space3DApp {
                     self.cam_dist_ly,
                     aspect,
                 );
+
+                // Tap / Click 2D-projected 3D body picking (works on both Mouse and iPhone Touch!)
+                if resp.clicked() {
+                    if let Some(tap_pos) = resp.interact_pointer_pos() {
+                        let pick_radius = if is_mobile { 40.0_f32 } else { 28.0_f32 };
+                        let mut best: Option<(usize, f32)> = None;
+                        for (i, b) in self.bodies.iter().enumerate() {
+                            let (pos_ly, exists) = positions[i];
+                            if !exists { continue; }
+                            if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 { continue; }
+                            let rel = (pos_ly - cam_pos).as_vec3();
+                            let clip = view_proj * glam::Vec4::new(rel.x, rel.y, rel.z, 1.0);
+                            if clip.w > 0.0 {
+                                let ndc = clip.truncate() / clip.w;
+                                if ndc.z >= 0.0 && ndc.z <= 1.0 {
+                                    let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
+                                    let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
+                                    let d = tap_pos.distance(egui::pos2(sx, sy));
+                                    if d <= pick_radius && best.map_or(true, |(_, bd)| d < bd) {
+                                        best = Some((i, d));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((hit_idx, _)) = best {
+                            if self.measure_mode {
+                                if self.measure_a.is_none() || self.measure_b.is_some() {
+                                    self.measure_a = Some(hit_idx);
+                                    self.measure_b = None;
+                                } else {
+                                    self.measure_b = Some(hit_idx);
+                                }
+                            } else {
+                                self.fly_to(hit_idx);
+                            }
+                        }
+                    }
+                }
 
                 // Build floating-origin f32 body instances (sorted back-to-front from camera)
                 let mut body_insts: Vec<(f64, BodyInstance)> = Vec::with_capacity(self.bodies.len());
@@ -354,7 +419,7 @@ impl eframe::App for Space3DApp {
         };
 
         egui::Area::new(egui::Id::new("hud_top"))
-            .fixed_pos(egui::pos2(10.0, if is_mobile { 44.0 } else { 12.0 }))
+            .fixed_pos(egui::pos2(10.0, if is_mobile { 12.0 } else { 12.0 }))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
                     .corner_radius(8.0)
@@ -440,70 +505,70 @@ impl eframe::App for Space3DApp {
                 });
         }
 
-        // --- BOTTOM SLEEK 1-ROW CONTROL BAR ---
+        // --- BOTTOM SLEEK CONTROL BAR (zero ScrollArea tap-hijacking on iPhone!) ---
         egui::Area::new(egui::Id::new("hud_bottom"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, if is_mobile { -22.0 } else { -12.0 }))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, if is_mobile { -12.0 } else { -12.0 }))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
-                    .corner_radius(18.0)
-                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
-                        egui::ScrollArea::horizontal().max_width(screen_rect.width() - 28.0).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                // Target Selector
-                                egui::ComboBox::from_id_salt("sel_target")
-                                    .selected_text(sel_name)
-                                    .width(if is_mobile { 122.0 } else { 165.0 })
-                                    .show_ui(ui, |ui| {
-                                        for i in 0..self.bodies.len() {
-                                            let lbl = if self.vi_lang { self.bodies[i].name_vi } else { self.bodies[i].name_en };
-                                            if ui.selectable_label(self.selected_idx == i, lbl).clicked() {
-                                                if self.measure_mode {
-                                                    if self.measure_a.is_none() || self.measure_b.is_some() {
-                                                        self.measure_a = Some(i); self.measure_b = None;
-                                                    } else {
-                                                        self.measure_b = Some(i);
-                                                    }
+                        ui.set_max_width(screen_rect.width() - 20.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                            // Target Selector
+                            egui::ComboBox::from_id_salt("sel_target")
+                                .selected_text(sel_name)
+                                .width(if is_mobile { 132.0 } else { 165.0 })
+                                .show_ui(ui, |ui| {
+                                    for i in 0..self.bodies.len() {
+                                        let lbl = if self.vi_lang { self.bodies[i].name_vi } else { self.bodies[i].name_en };
+                                        if ui.selectable_label(self.selected_idx == i, lbl).clicked() {
+                                            if self.measure_mode {
+                                                if self.measure_a.is_none() || self.measure_b.is_some() {
+                                                    self.measure_a = Some(i); self.measure_b = None;
                                                 } else {
-                                                    self.fly_to(i);
+                                                    self.measure_b = Some(i);
                                                 }
+                                            } else {
+                                                self.fly_to(i);
                                             }
                                         }
-                                    });
+                                    }
+                                });
 
-                                // Speed Selector
-                                let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
-                                egui::ComboBox::from_id_salt("sel_speed")
-                                    .selected_text(sp_lbl)
-                                    .width(92.0)
-                                    .show_ui(ui, |ui| {
-                                        for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
-                                            let t = if self.vi_lang { *vi } else { *en };
-                                            if ui.selectable_label(self.speed_idx == idx, t).clicked() {
-                                                self.speed_idx = idx;
-                                            }
+                            // Speed Selector
+                            let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
+                            egui::ComboBox::from_id_salt("sel_speed")
+                                .selected_text(sp_lbl)
+                                .width(if is_mobile { 88.0 } else { 96.0 })
+                                .show_ui(ui, |ui| {
+                                    for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
+                                        let t = if self.vi_lang { *vi } else { *en };
+                                        if ui.selectable_label(self.speed_idx == idx, t).clicked() {
+                                            self.speed_idx = idx;
                                         }
-                                    });
+                                    }
+                                });
 
-                                if ui.button(if self.vi_lang { "Ngân Hà" } else { "Milky Way" }).clicked() { self.fly_to(0); }
-                                if ui.button(if self.vi_lang { "Hệ MT" } else { "Solar Sys" }).clicked() { self.fly_to(1); }
-                                if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
-                                    self.show_orbits = !self.show_orbits;
-                                }
-                                if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
-                                    self.measure_mode = !self.measure_mode;
-                                    if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
-                                }
-                                if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
-                                    self.full_bright = !self.full_bright;
-                                }
-                                if ui.selectable_label(self.show_wiki, "Wiki").clicked() {
-                                    self.show_wiki = !self.show_wiki;
-                                }
-                                if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
-                                    self.vi_lang = !self.vi_lang;
-                                }
-                            });
+                            if ui.button(if self.vi_lang { "Ngân Hà" } else { "Milky Way" }).clicked() { self.fly_to(0); }
+                            if ui.button(if self.vi_lang { "Hệ MT" } else { "Solar Sys" }).clicked() { self.fly_to(1); }
+                            if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
+                                self.show_orbits = !self.show_orbits;
+                            }
+                            if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
+                                self.measure_mode = !self.measure_mode;
+                                if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
+                            }
+                            if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
+                                self.full_bright = !self.full_bright;
+                            }
+                            if ui.selectable_label(self.show_wiki, "Wiki").clicked() {
+                                self.show_wiki = !self.show_wiki;
+                            }
+                            if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
+                                self.vi_lang = !self.vi_lang;
+                            }
                         });
                     });
             });
