@@ -1,6 +1,7 @@
 mod app;
 mod astro;
 mod galaxy;
+mod pois_extra;
 mod renderer;
 
 use app::Space3DApp;

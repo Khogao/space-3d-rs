@@ -48,7 +48,7 @@ pub struct BodyDef {
 }
 
 pub fn build_universe_bodies() -> Vec<BodyDef> {
-    vec![
+    let mut v = vec![
         // 0: Sgr A* (Galactic Center)
         BodyDef {
             id: "sgr-a", name_vi: "Hố đen Sgr A* (Lõi Ngân Hà)", name_en: "Sagittarius A* (Galactic Core)",
@@ -460,7 +460,9 @@ pub fn build_universe_bodies() -> Vec<BodyDef> {
             summary_vi: "Cách 17.090 ly · Cụm sao cầu lớn nhất Ngân Hà (~10 triệu ngôi sao cổ đại).",
             summary_en: "17,090 ly · Largest globular cluster in the Milky Way (~10 million ancient stars).",
         },
-    ]
+    ];
+    v.extend(crate::pois_extra::build_extra_pois());
+    v
 }
 
 /// Exact Solar System Galactocentric f64 position (in light-years) at days_since_j2000
@@ -546,6 +548,18 @@ pub fn compute_all_positions(bodies: &[BodyDef], days_since_j2000: f64) -> Vec<(
             sun_pos
         } else if let Some((l, bb, d)) = b.gal_lbd {
             galactic_to_dvec3(l, bb, d, gal_angle)
+        } else if b.id == "oumuamua" {
+            let dt_yr = sim_year - 2017.79;
+            let live_au = (0.25_f64).hypot(dt_yr * 5.55);
+            let dir_sign = if dt_yr >= 0.0 { 1.0 } else { -1.0 };
+            let vis_r = if live_au <= 30.0 {
+                15.5 + ((live_au - 1.0).max(0.0) / 29.0) * 48.5
+            } else if live_au <= 600.0 {
+                64.0 + (live_au - 30.0) * 0.45
+            } else {
+                320.5 + ((live_au - 600.0) / 220.0).ln_1p() * 95.0
+            };
+            sun_pos + DVec3::new(-0.36, 0.48, -0.80).normalize() * (vis_r * dir_sign * SS_UNIT_LY)
         } else if matches!(b.id, "voyager1" | "voyager2" | "pioneer10" | "pioneer11" | "newhorizons") {
             let (au26, rate, dir) = match b.id {
                 "voyager1"    => (166.0, 3.57, DVec3::new( 0.69,  0.34, -0.63)),

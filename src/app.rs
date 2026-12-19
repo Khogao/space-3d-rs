@@ -51,6 +51,8 @@ pub struct Space3DApp {
     measure_b: Option<usize>,
     mobile_hud_expanded: bool,
     show_wiki: bool,
+    wiki_query: String,
+    wiki_cat: u8, // 0=All, 1=Solar System, 2=Spacecraft, 3=Milky Way
     star_count: usize,
 }
 
@@ -137,6 +139,8 @@ impl Space3DApp {
             measure_b: None,
             mobile_hud_expanded: false,
             show_wiki: false,
+            wiki_query: String::new(),
+            wiki_cat: 0,
             star_count,
         }
     }
@@ -506,25 +510,26 @@ impl eframe::App for Space3DApp {
                 }
             });
 
-        // --- TOP-LEFT OBSERVATORY TELEMETRY HUD (auto-collapses to 1-line pill on iPhone!) ---
+        // --- TOP-LEFT OBSERVATORY INSTRUMENT READOUT (clean sentence-case per /frontend-design!) ---
         let sel_name: &'static str = if self.vi_lang { self.bodies[self.selected_idx].name_vi } else { self.bodies[self.selected_idx].name_en };
         let sel_summary: &'static str = if self.vi_lang { self.bodies[self.selected_idx].summary_vi } else { self.bodies[self.selected_idx].summary_en };
-        let scale_tag = if self.cam_dist_ly > 20.0 {
-            if self.vi_lang { "NGÂN HÀ // KHÔNG GIAN F64 THỐNG NHẤT" } else { "MILKY WAY // UNIFIED F64 SPACE" }
+        let realm_lbl = if self.cam_dist_ly > 20.0 {
+            if self.vi_lang { "Dải Ngân Hà" } else { "Milky Way" }
         } else {
-            if self.vi_lang { "HỆ MẶT TRỜI // KHÔNG GIAN F64 THỐNG NHẤT" } else { "SOLAR SYSTEM // UNIFIED F64 SPACE" }
+            if self.vi_lang { "Hệ Mặt Trời" } else { "Solar System" }
         };
 
         egui::Area::new(egui::Id::new("hud_top"))
-            .fixed_pos(egui::pos2(10.0, if is_mobile { 12.0 } else { 12.0 }))
+            .fixed_pos(egui::pos2(10.0, 12.0))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
                     .corner_radius(8.0)
-                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .inner_margin(egui::Margin::symmetric(11, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("SPACE 3D RS").strong().color(egui::Color32::from_rgb(212, 168, 83)));
-                            ui.label(egui::RichText::new(format!("· {:.0} FPS", self.fps)).monospace().size(11.0).color(egui::Color32::from_rgb(138, 176, 212)));
+                            // 2px Astrolabe Brass indicator bar + sentence-case target name
+                            ui.label(egui::RichText::new("▌").color(egui::Color32::from_rgb(223, 179, 92)).size(14.0));
+                            ui.label(egui::RichText::new(sel_name.split(" (").next().unwrap_or(sel_name)).strong().size(14.5).color(egui::Color32::from_rgb(236, 242, 250)));
                             if is_mobile {
                                 let icon = if self.mobile_hud_expanded { "▴" } else { "▾" };
                                 if ui.small_button(icon).clicked() {
@@ -533,20 +538,19 @@ impl eframe::App for Space3DApp {
                             }
                         });
                         if !is_mobile || self.mobile_hud_expanded {
-                            ui.label(egui::RichText::new(scale_tag).monospace().size(9.5).color(egui::Color32::from_rgb(140, 150, 168)));
-                            ui.separator();
-                            egui::Grid::new("kv_grid").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
-                                ui.label(if self.vi_lang { "MỤC TIÊU" } else { "TARGET" });
-                                ui.label(egui::RichText::new(sel_name).color(egui::Color32::from_rgb(212, 168, 83)).strong());
+                            ui.add_space(3.0);
+                            egui::Grid::new("kv_grid").num_columns(2).spacing([14.0, 3.0]).show(ui, |ui| {
+                                ui.label(egui::RichText::new(if self.vi_lang { "Vùng" } else { "Scale" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
+                                ui.label(egui::RichText::new(realm_lbl).color(egui::Color32::from_rgb(223, 179, 92)).size(11.5));
                                 ui.end_row();
-                                ui.label(if self.vi_lang { "NĂM MÔ PHỎNG" } else { "SIM YEAR" });
-                                ui.label(egui::RichText::new(format!("{:.2}", sim_year)).monospace());
+                                ui.label(egui::RichText::new(if self.vi_lang { "Năm" } else { "Epoch" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
+                                ui.label(egui::RichText::new(format!("{:.2}", sim_year)).size(11.5));
                                 ui.end_row();
-                                ui.label(if self.vi_lang { "TẦM ZOOM (F64)" } else { "CAM DIST (F64)" });
-                                ui.label(egui::RichText::new(self.format_distance(self.cam_dist_ly)).monospace());
+                                ui.label(egui::RichText::new(if self.vi_lang { "Tầm nhìn" } else { "Distance" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
+                                ui.label(egui::RichText::new(self.format_distance(self.cam_dist_ly)).size(11.5));
                                 ui.end_row();
-                                ui.label(if self.vi_lang { "SỐ SAO GPU" } else { "GPU STARS" });
-                                ui.label(egui::RichText::new(format!("{}K (wgpu)", self.star_count / 1000)).monospace());
+                                ui.label(egui::RichText::new(if self.vi_lang { "Dữ liệu" } else { "Catalog" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
+                                ui.label(egui::RichText::new(format!("{} POI · {:.0} FPS", self.bodies.len(), self.fps)).color(egui::Color32::from_rgb(138, 176, 212)).size(11.5));
                                 ui.end_row();
                             });
                         }
@@ -579,27 +583,80 @@ impl eframe::App for Space3DApp {
                 });
         }
 
-        // --- WIKI DRAWER ---
+        // --- SEARCHABLE ASTRO-WIKI & 80+ POI DIRECTORY DRAWER ---
         if self.show_wiki {
+            let mut fly_req: Option<usize> = None;
             egui::Area::new(egui::Id::new("wiki_panel"))
-                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, if is_mobile { 94.0 } else { 14.0 }))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, if is_mobile { 64.0 } else { 14.0 }))
                 .show(ctx, |ui| {
                     egui::Frame::window(ui.style()).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                        ui.set_max_width(if is_mobile { screen_rect.width() - 28.0 } else { 310.0 });
+                        let panel_w = if is_mobile { (screen_rect.width() - 28.0).min(360.0) } else { 330.0 };
+                        ui.set_width(panel_w);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(sel_name).strong().size(14.0).color(egui::Color32::from_rgb(212, 168, 83)));
-                            if ui.small_button("✕").clicked() { self.show_wiki = false; }
+                            ui.label(egui::RichText::new(sel_name).strong().size(14.0).color(egui::Color32::from_rgb(223, 179, 92)));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("✕").clicked() { self.show_wiki = false; }
+                            });
                         });
+                        ui.label(egui::RichText::new(sel_summary).size(12.0).color(egui::Color32::from_rgb(220, 230, 242)));
                         ui.separator();
-                        ui.label(sel_summary);
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new(if self.vi_lang {
-                            "Mẹo: Cuộn chuột / chụm 2 ngón tay để bay xuyên 10 bậc độ lớn từ ISS → Hệ Mặt Trời → Dải Ngân Hà trong 1 không gian f64 duy nhất!"
-                        } else {
-                            "Tip: Scroll or pinch to fly seamlessly across 10 orders of magnitude from ISS → Solar System → Milky Way in one unified f64 space!"
-                        }).size(11.0).color(egui::Color32::from_rgb(140, 150, 168)));
+
+                        // Live Search + Category Filters across all 80+ SS & MW POIs
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.wiki_query)
+                                    .desired_width(panel_w - 24.0)
+                                    .hint_text(if self.vi_lang { "Tìm 80+ thiên thể, Kepler, hố đen, tàu..." } else { "Search 80+ planets, Kepler, nebulae, probes..." }),
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            let cats = if self.vi_lang {
+                                [(0u8, "Tất cả"), (1, "Hệ MT"), (2, "Tàu"), (3, "Ngân Hà")]
+                            } else {
+                                [(0u8, "All"), (1, "Solar Sys"), (2, "Probes"), (3, "Milky Way")]
+                            };
+                            for (cid, clbl) in cats {
+                                if ui.selectable_label(self.wiki_cat == cid, clbl).clicked() {
+                                    self.wiki_cat = cid;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let q = self.wiki_query.trim().to_lowercase();
+                        let max_h = if is_mobile { (screen_rect.height() * 0.34).max(160.0) } else { (screen_rect.height() - 280.0).max(200.0) };
+                        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                            for i in 0..self.bodies.len() {
+                                let b = &self.bodies[i];
+                                let cat_ok = match self.wiki_cat {
+                                    1 => b.kind != BodyKind::Landmark && b.kind != BodyKind::GalacticCore && b.kind != BodyKind::Spacecraft,
+                                    2 => b.kind == BodyKind::Spacecraft,
+                                    3 => b.kind == BodyKind::Landmark || b.kind == BodyKind::GalacticCore,
+                                    _ => true,
+                                };
+                                if !cat_ok { continue; }
+                                let nm = if self.vi_lang { b.name_vi } else { b.name_en };
+                                let sm = if self.vi_lang { b.summary_vi } else { b.summary_en };
+                                if !q.is_empty() && !nm.to_lowercase().contains(&q) && !sm.to_lowercase().contains(&q) {
+                                    continue;
+                                }
+                                if ui.selectable_label(self.selected_idx == i, nm).clicked() {
+                                    fly_req = Some(i);
+                                }
+                            }
+                        });
                     });
                 });
+            if let Some(idx) = fly_req {
+                if self.measure_mode {
+                    if self.measure_a.is_none() || self.measure_b.is_some() {
+                        self.measure_a = Some(idx); self.measure_b = None;
+                    } else {
+                        self.measure_b = Some(idx);
+                    }
+                } else {
+                    self.fly_to(idx);
+                }
+            }
         }
 
         // --- BOTTOM SLEEK CONTROL BAR (zero ScrollArea tap-hijacking on iPhone!) ---
