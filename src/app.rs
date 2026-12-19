@@ -64,7 +64,12 @@ impl Space3DApp {
 
         let stars = generate_milky_way(star_count);
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
-            let gpu = CosmicGpuResources::new(&render_state.device, render_state.target_format, &stars);
+            let gpu = CosmicGpuResources::new(
+                &render_state.device,
+                &render_state.queue,
+                render_state.target_format,
+                &stars,
+            );
             render_state.renderer.write().callback_resources.insert(gpu);
         }
 
@@ -84,11 +89,25 @@ impl Space3DApp {
         }
         cc.egui_ctx.set_fonts(fonts);
 
-        // Restrained observatory matte-charcoal theme
+        // Crisp high-contrast observatory theme (brighter widgets & borders for outdoor iPhone OLED readability)
         let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 232);
-        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 228);
-        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(16, 20, 28, 236);
+        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(16, 20, 28, 232);
+        visuals.override_text_color = Some(egui::Color32::from_rgb(238, 242, 248));
+        visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgba_unmultiplied(22, 27, 38, 230);
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 58));
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(30, 37, 52, 235);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgba_unmultiplied(30, 37, 52, 235);
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 72));
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(236, 242, 250));
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(46, 56, 78, 245);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgba_unmultiplied(46, 56, 78, 245);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(228, 184, 96));
+        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(64, 52, 28, 245);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgba_unmultiplied(64, 52, 28, 245);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(236, 192, 102));
+        visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(212, 168, 83, 64);
+        visuals.selection.stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(236, 192, 102));
         cc.egui_ctx.set_visuals(visuals);
 
         let bodies = build_universe_bodies();
@@ -301,14 +320,14 @@ impl eframe::App for Space3DApp {
                     }
                 }
 
-                // Build floating-origin f32 body instances (sorted back-to-front from camera)
+                // Build floating-origin f32 body instances with real NASA atlas tile IDs, axial tilts & sidereal spins!
                 let mut body_insts: Vec<(f64, BodyInstance)> = Vec::with_capacity(self.bodies.len());
                 for (i, b) in self.bodies.iter().enumerate() {
                     let (pos_ly, exists) = positions[i];
                     if !exists { continue; }
                     let rel = pos_ly - cam_pos;
                     let dist = rel.length();
-                    // Hide microscopic Solar System planets when zoomed far out at galactic scale (> 50 ly)
+                    // Hide microscopic Solar System planets when zoomed far out at galactic scale (> 15 ly)
                     if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 { continue; }
                     let style_id = match b.id {
                         "sun" => 1.0,
@@ -317,6 +336,32 @@ impl eframe::App for Space3DApp {
                         "sgr-a" => 4.0,
                         _ if b.kind == BodyKind::Landmark || b.kind == BodyKind::Spacecraft => 5.0,
                         _ => 0.0,
+                    };
+                    // Map each celestial body to its real NASA photographic tile in planets_atlas.jpg (0..11)
+                    let (tex_id, rot_hours, tilt_deg, atmo_str): (f32, f64, f32, f32) = match b.id {
+                        "sun"     => (0.0,  609.12,   7.25, 0.0),
+                        "mercury" => (1.0, 1407.60,   0.03, 0.0),
+                        "venus"   => (2.0,-5832.50, 177.40, 0.45),
+                        "earth"   => (3.0,   23.9345,-23.44, 0.68),
+                        "moon"    => (6.0,  655.72,   6.68, 0.0),
+                        "mars"    => (7.0,   24.6229, 25.19, 0.32),
+                        "jupiter" => (8.0,    9.9250,  3.13, 0.25),
+                        "saturn"  => (9.0,   10.6560, 26.73, 0.24),
+                        "uranus"  => (10.0, -17.2400, 97.77, 0.38),
+                        "neptune" => (11.0,  16.1100, 28.32, 0.42),
+                        "pluto"   => (6.0, -153.290, 122.50, 0.12),
+                        _         => (-1.0,  24.0,     0.0,  0.0),
+                    };
+                    let spin_rad = if b.id == "earth" {
+                        // Exact real-time UTC subsolar longitude alignment!
+                        let utc_sec = self.sim_unix_sec.rem_euclid(86400.0);
+                        let utc_hours = utc_sec / 3600.0;
+                        let subsolar_lon = (12.0 - utc_hours) * 15.0_f64.to_radians();
+                        let sun_dir = (sun_pos - pos_ly).normalize();
+                        let sun_az = (-sun_dir.z).atan2(sun_dir.x);
+                        (sun_az - subsolar_lon) as f32
+                    } else {
+                        ((days_since_j2000 * 24.0 / rot_hours).rem_euclid(1.0) * std::f64::consts::TAU) as f32
                     };
                     // Ensure Sun remains visible as a crisp gold beacon when zoomed out in Milky Way!
                     let rad = if b.id == "sun" && self.cam_dist_ly > 20.0 {
@@ -331,6 +376,7 @@ impl eframe::App for Space3DApp {
                             radius: rad,
                             color: b.color,
                             style_id,
+                            extra: [tex_id, spin_rad, tilt_deg.to_radians(), atmo_str],
                         },
                     ));
                 }
@@ -407,6 +453,57 @@ impl eframe::App for Space3DApp {
                         draw_stars: true,
                     },
                 ));
+
+                // Crisp 3D Floating Observatory Labels (screen-space projected, collision-avoided!)
+                let painter = ui.painter();
+                let mut placed_lbls: Vec<egui::Rect> = Vec::with_capacity(16);
+                let font_id = egui::FontId::proportional(if is_mobile { 10.5 } else { 11.0 });
+                for (i, b) in self.bodies.iter().enumerate() {
+                    let (pos_ly, exists) = positions[i];
+                    if !exists { continue; }
+                    let in_galactic = self.cam_dist_ly > 15.0;
+                    if in_galactic && b.parent_idx.is_some() { continue; }
+                    if !in_galactic && b.kind == BodyKind::Landmark && i != self.selected_idx { continue; }
+                    let is_sel = i == self.selected_idx;
+                    let rel = (pos_ly - cam_pos).as_vec3();
+                    let clip = view_proj * glam::Vec4::new(rel.x, rel.y, rel.z, 1.0);
+                    if clip.w <= 0.0 { continue; }
+                    let ndc = clip.truncate() / clip.w;
+                    if ndc.z < 0.0 || ndc.z > 1.0 { continue; }
+                    let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
+                    let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
+                    if sx < rect.left() + 12.0 || sx > rect.right() - 80.0 || sy < rect.top() + 56.0 || sy > rect.bottom() - 96.0 {
+                        continue;
+                    }
+                    let txt = if self.vi_lang { b.name_vi } else { b.name_en };
+                    let short_txt = txt.split(" (").next().unwrap_or(txt);
+                    let galley = painter.layout_no_wrap(
+                        short_txt.to_owned(),
+                        font_id.clone(),
+                        if is_sel { egui::Color32::from_rgb(245, 200, 106) } else { egui::Color32::from_rgb(232, 238, 245) },
+                    );
+                    let pos = egui::pos2(sx + 10.0, sy - galley.size().y * 0.5);
+                    let pill = egui::Rect::from_min_size(pos - egui::vec2(5.0, 2.0), galley.size() + egui::vec2(10.0, 4.0));
+                    if !is_sel && placed_lbls.iter().any(|r| r.intersects(pill.expand(2.0))) {
+                        continue;
+                    }
+                    placed_lbls.push(pill);
+                    painter.rect(
+                        pill,
+                        4.0,
+                        egui::Color32::from_rgba_unmultiplied(16, 20, 28, 222),
+                        egui::Stroke::new(
+                            1.0_f32,
+                            if is_sel {
+                                egui::Color32::from_rgba_unmultiplied(236, 192, 102, 220)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 92)
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(pos, galley, egui::Color32::WHITE);
+                }
             });
 
         // --- TOP-LEFT OBSERVATORY TELEMETRY HUD (auto-collapses to 1-line pill on iPhone!) ---

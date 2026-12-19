@@ -937,6 +937,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2022,6 +2024,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "glam",
+ "image",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

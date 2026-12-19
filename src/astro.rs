@@ -30,6 +30,7 @@ pub struct BodyDef {
     pub color: [f32; 3],
     pub vis_radius_ly: f64,
     // Real NASA JPL J2000 elements (for Solar System bodies)
+    #[allow(dead_code)]
     pub au: f64,
     pub orbit_r_ss: f64,
     pub period_days: f64,
@@ -176,16 +177,241 @@ pub fn build_universe_bodies() -> Vec<BodyDef> {
             summary_vi: "Điểm Lagrange L2 (1,5 triệu km sau Trái Đất) · Gương vàng 6,5m nhìn về 13,5 tỷ năm trước.",
             summary_en: "Earth–Sun L2 point (1.5M km) · 6.5m gold mirror peering 13.5 billion years back.",
         },
-        // 15: Voyager 1
+        // 15..19: All 5 Interstellar Escape Probes (live outward motion at >= 1 Yr/s!)
         BodyDef {
-            id: "voyager1", name_vi: "Tàu Voyager 1 (166 AU)", name_en: "Voyager 1 (~166 AU)",
-            kind: BodyKind::Spacecraft, color: [1.0, 0.72, 0.19], vis_radius_ly: 0.25 * SS_UNIT_LY,
+            id: "voyager1", name_vi: "Tàu Voyager 1", name_en: "Voyager 1",
+            kind: BodyKind::Spacecraft, color: [1.0, 0.72, 0.19], vis_radius_ly: 0.28 * SS_UNIT_LY,
             au: 166.0, orbit_r_ss: 92.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 35.0, node_deg: 0.0, peri_deg: 0.0,
             parent_idx: Some(1), launch_year: Some(1977.68), gal_lbd: None,
-            summary_vi: "Vật thể nhân tạo xa Trái Đất nhất (~166 AU, >24,8 tỷ km), đang bay ra không gian liên sao 3,57 AU/năm.",
-            summary_en: "Farthest human-made object (~166 AU, >24.8B km), escaping at 3.57 AU/year.",
+            summary_vi: "Vật thể nhân tạo xa Trái Đất nhất (~166 AU), đang thoát khỏi Hệ Mặt Trời 3,57 AU/năm.",
+            summary_en: "Farthest human-made object (~166 AU), escaping the Solar System at 3.57 AU/year.",
         },
-        // 16..24: Major Milky Way IAU (l°, b°, dist_ly) Landmarks!
+        BodyDef {
+            id: "voyager2", name_vi: "Tàu Voyager 2", name_en: "Voyager 2",
+            kind: BodyKind::Spacecraft, color: [0.22, 0.95, 0.58], vis_radius_ly: 0.26 * SS_UNIT_LY,
+            au: 139.0, orbit_r_ss: 86.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: -48.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(1), launch_year: Some(1977.63), gal_lbd: None,
+            summary_vi: "Tàu duy nhất thăm cả 4 hành tinh khí & băng khổng lồ (~139 AU), bay 3,24 AU/năm.",
+            summary_en: "Only spacecraft to visit all 4 giant planets (~139 AU), escaping at 3.24 AU/year.",
+        },
+        BodyDef {
+            id: "pioneer10", name_vi: "Tàu Pioneer 10", name_en: "Pioneer 10",
+            kind: BodyKind::Spacecraft, color: [0.22, 0.74, 0.97], vis_radius_ly: 0.25 * SS_UNIT_LY,
+            au: 137.0, orbit_r_ss: 85.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 3.1, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(1), launch_year: Some(1972.17), gal_lbd: None,
+            summary_vi: "Tàu đầu tiên vượt Vành đai Tiểu hành tinh & thăm Sao Mộc (~137 AU), bay 2,51 AU/năm.",
+            summary_en: "First probe to cross the Asteroid Belt & visit Jupiter (~137 AU), escaping at 2.51 AU/year.",
+        },
+        BodyDef {
+            id: "pioneer11", name_vi: "Tàu Pioneer 11", name_en: "Pioneer 11",
+            kind: BodyKind::Spacecraft, color: [0.96, 0.45, 0.71], vis_radius_ly: 0.25 * SS_UNIT_LY,
+            au: 116.0, orbit_r_ss: 80.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 17.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(1), launch_year: Some(1973.26), gal_lbd: None,
+            summary_vi: "Tàu đầu tiên bay ngang Sao Thổ năm 1979 (~116 AU), hướng về chòm Thuẫn (2,36 AU/năm).",
+            summary_en: "First spacecraft to fly by Saturn in 1979 (~116 AU), escaping at 2.36 AU/year.",
+        },
+        BodyDef {
+            id: "newhorizons", name_vi: "Tàu New Horizons", name_en: "New Horizons",
+            kind: BodyKind::Spacecraft, color: [0.75, 0.52, 0.99], vis_radius_ly: 0.24 * SS_UNIT_LY,
+            au: 62.0, orbit_r_ss: 72.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: -2.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(1), launch_year: Some(2006.05), gal_lbd: None,
+            summary_vi: "Tàu chụp cận cảnh Sao Diêm Vương (2015) & Arrokoth (~62 AU), bay 2,90 AU/năm.",
+            summary_en: "Pluto (2015) & Arrokoth flyby probe (~62 AU), escaping the Kuiper Belt at 2.90 AU/year.",
+        },
+        // Additional Solar System POIs (Spacecraft, Dwarf Planets, Comets & Major Moons)
+        BodyDef {
+            id: "parker", name_vi: "Tàu Parker Solar Probe", name_en: "Parker Solar Probe",
+            kind: BodyKind::Spacecraft, color: [0.96, 0.76, 0.34], vis_radius_ly: 0.16 * SS_UNIT_LY,
+            au: 0.05, orbit_r_ss: 6.2, period_days: 88.0, l0_deg: 42.0, ecc: 0.34, incl_deg: 3.4, node_deg: 18.0, peri_deg: 45.0,
+            parent_idx: Some(1), launch_year: Some(2018.61), gal_lbd: None,
+            summary_vi: "Vật thể nhân tạo nhanh nhất lịch sử (~692.000 km/h), lao xuyên vào nhật hoa Mặt Trời.",
+            summary_en: "Fastest human-made object (~692,000 km/h), diving straight through the Sun's corona.",
+        },
+        BodyDef {
+            id: "hubble", name_vi: "Kính thiên văn Hubble", name_en: "Hubble Space Telescope",
+            kind: BodyKind::Spacecraft, color: [0.78, 0.86, 0.96], vis_radius_ly: 0.13 * SS_UNIT_LY,
+            au: 1.000, orbit_r_ss: 1.22, period_days: 0.0662, l0_deg: 110.0, ecc: 0.0, incl_deg: 28.5, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(4), launch_year: Some(1990.31), gal_lbd: None,
+            summary_vi: "Độ cao 540 km · Nghiêng 28,5° · 15,1 vòng/ngày · Đã chụp hơn 1,5 triệu ảnh vũ trụ sâu.",
+            summary_en: "540 km LEO · 28.5° inclination · 15.1 orbits/day · Over 1.5M deep-space observations.",
+        },
+        BodyDef {
+            id: "ceres", name_vi: "Hành tinh lùn Ceres", name_en: "Dwarf Planet Ceres",
+            kind: BodyKind::Dwarf, color: [0.68, 0.66, 0.64], vis_radius_ly: 0.32 * SS_UNIT_LY,
+            au: 2.767, orbit_r_ss: 25.6, period_days: 1681.6, l0_deg: 95.99, ecc: 0.0758, incl_deg: 10.59, node_deg: 80.33, peri_deg: 153.9,
+            parent_idx: Some(1), launch_year: None, gal_lbd: None,
+            summary_vi: "2,77 AU · Vật thể lớn nhất Vành đai Tiểu hành tinh, có hồ muối ngầm dưới hố Occator.",
+            summary_en: "2.77 AU · Largest object in the Asteroid Belt with subsurface brine beneath Occator Crater.",
+        },
+        BodyDef {
+            id: "eris", name_vi: "Hành tinh lùn Eris", name_en: "Dwarf Planet Eris",
+            kind: BodyKind::Dwarf, color: [0.88, 0.90, 0.94], vis_radius_ly: 0.35 * SS_UNIT_LY,
+            au: 67.86, orbit_r_ss: 85.0, period_days: 204199.0, l0_deg: 205.9, ecc: 0.436, incl_deg: 44.04, node_deg: 35.95, peri_deg: 187.4,
+            parent_idx: Some(1), launch_year: None, gal_lbd: None,
+            summary_vi: "67,9 AU · Hành tinh lùn khối lượng lớn nhất (nặng hơn Pluto 27%), quỹ đạo nghiêng 44°.",
+            summary_en: "67.9 AU · Most massive dwarf planet (27% heavier than Pluto) on a 44° inclined orbit.",
+        },
+        BodyDef {
+            id: "halebopp", name_vi: "Sao chổi Hale-Bopp", name_en: "Comet Hale-Bopp",
+            kind: BodyKind::Comet, color: [0.80, 0.88, 0.98], vis_radius_ly: 0.28 * SS_UNIT_LY,
+            au: 42.0, orbit_r_ss: 54.0, period_days: 42000.0, l0_deg: 62.0, ecc: 0.78, incl_deg: 89.4, node_deg: 282.5, peri_deg: 53.1,
+            parent_idx: Some(1), launch_year: None, gal_lbd: None,
+            summary_vi: "Đại sao chổi rực sáng 18 tháng liên tục năm 1997, lõi băng khổng lồ đường kính ~60 km.",
+            summary_en: "Great Comet of 1997 visible to naked eye for 18 months; massive ~60 km icy nucleus.",
+        },
+        BodyDef {
+            id: "neowise", name_vi: "Sao chổi NEOWISE", name_en: "Comet NEOWISE",
+            kind: BodyKind::Comet, color: [0.72, 0.84, 0.96], vis_radius_ly: 0.25 * SS_UNIT_LY,
+            au: 32.0, orbit_r_ss: 48.0, period_days: 36000.0, l0_deg: 320.0, ecc: 0.76, incl_deg: 128.9, node_deg: 61.0, peri_deg: 98.3,
+            parent_idx: Some(1), launch_year: None, gal_lbd: None,
+            summary_vi: "Sao chổi sáng nhất Bắc Bán Cầu năm 2020 với cặp đuôi bụi & ion kéo dài hàng triệu km.",
+            summary_en: "Brightest northern comet of 2020 with twin dust and ion tails spanning millions of km.",
+        },
+        BodyDef {
+            id: "phobos", name_vi: "Mặt Trăng Phobos (Sao Hỏa)", name_en: "Phobos (Mars)",
+            kind: BodyKind::Moon, color: [0.64, 0.58, 0.54], vis_radius_ly: 0.12 * SS_UNIT_LY,
+            au: 1.524, orbit_r_ss: 0.96, period_days: 0.319, l0_deg: 0.0, ecc: 0.0, incl_deg: 1.1, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(5), launch_year: None, gal_lbd: None,
+            summary_vi: "Quay quanh Sao Hỏa chỉ trong 7,6 giờ (nhanh hơn cả tốc độ tự quay của Sao Hỏa).",
+            summary_en: "Orbits Mars in just 7.6 hours—faster than Mars itself rotates.",
+        },
+        BodyDef {
+            id: "io", name_vi: "Mặt Trăng Io (Sao Mộc)", name_en: "Io (Jupiter)",
+            kind: BodyKind::Moon, color: [0.95, 0.82, 0.34], vis_radius_ly: 0.24 * SS_UNIT_LY,
+            au: 5.204, orbit_r_ss: 2.85, period_days: 1.769, l0_deg: 15.0, ecc: 0.0, incl_deg: 0.05, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(6), launch_year: None, gal_lbd: None,
+            summary_vi: "Thiên thể hoạt động núi lửa dữ dội nhất Hệ Mặt Trời với >400 núi lửa lưu huỳnh.",
+            summary_en: "Most volcanically active world in the Solar System with >400 sulfur volcanoes.",
+        },
+        BodyDef {
+            id: "europa", name_vi: "Mặt Trăng Europa (Sao Mộc)", name_en: "Europa (Jupiter)",
+            kind: BodyKind::Moon, color: [0.88, 0.85, 0.78], vis_radius_ly: 0.22 * SS_UNIT_LY,
+            au: 5.204, orbit_r_ss: 3.45, period_days: 3.551, l0_deg: 95.0, ecc: 0.0, incl_deg: 0.47, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(6), launch_year: None, gal_lbd: None,
+            summary_vi: "Ẩn giấu đại dương nước mặn lỏng gấp đôi tổng lượng nước Trái Đất dưới lớp vỏ băng.",
+            summary_en: "Harbors a global salty ocean twice the volume of Earth's oceans beneath its icy crust.",
+        },
+        BodyDef {
+            id: "ganymede", name_vi: "Mặt Trăng Ganymede (Sao Mộc)", name_en: "Ganymede (Jupiter)",
+            kind: BodyKind::Moon, color: [0.76, 0.72, 0.66], vis_radius_ly: 0.30 * SS_UNIT_LY,
+            au: 5.204, orbit_r_ss: 4.25, period_days: 7.155, l0_deg: 185.0, ecc: 0.0, incl_deg: 0.2, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(6), launch_year: None, gal_lbd: None,
+            summary_vi: "Mặt Trăng lớn nhất Hệ Mặt Trời (to hơn cả Sao Thủy) và có từ trường riêng.",
+            summary_en: "Largest moon in the Solar System (bigger than Mercury) with its own magnetic field.",
+        },
+        BodyDef {
+            id: "juno", name_vi: "Tàu NASA Juno (Sao Mộc)", name_en: "NASA Juno (Jupiter)",
+            kind: BodyKind::Spacecraft, color: [0.96, 0.78, 0.36], vis_radius_ly: 0.16 * SS_UNIT_LY,
+            au: 5.204, orbit_r_ss: 3.15, period_days: 38.0, l0_deg: 240.0, ecc: 0.0, incl_deg: 89.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(6), launch_year: Some(2011.6), gal_lbd: None,
+            summary_vi: "Tàu bay quỹ đạo cực 89° quanh Sao Mộc từ 2016 để khám phá lõi khí và cực quang khổng lồ.",
+            summary_en: "Polar-orbiting Jupiter probe since 2016 probing deep storms and magnetic aurorae.",
+        },
+        BodyDef {
+            id: "enceladus", name_vi: "Mặt Trăng Enceladus (Sao Thổ)", name_en: "Enceladus (Saturn)",
+            kind: BodyKind::Moon, color: [0.95, 0.97, 1.0], vis_radius_ly: 0.18 * SS_UNIT_LY,
+            au: 9.582, orbit_r_ss: 3.10, period_days: 1.370, l0_deg: 40.0, ecc: 0.0, incl_deg: 0.02, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(7), launch_year: None, gal_lbd: None,
+            summary_vi: "Phun các cột nước băng chứa phân tử hữu cơ từ khe nứt cực Nam vào vành đai E Sao Thổ.",
+            summary_en: "Erupts icy plumes containing organic molecules from south-pole Tiger Stripes.",
+        },
+        BodyDef {
+            id: "titan", name_vi: "Mặt Trăng Titan (Sao Thổ)", name_en: "Titan (Saturn)",
+            kind: BodyKind::Moon, color: [0.90, 0.68, 0.34], vis_radius_ly: 0.28 * SS_UNIT_LY,
+            au: 9.582, orbit_r_ss: 4.55, period_days: 15.945, l0_deg: 210.0, ecc: 0.0, incl_deg: 0.35, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(7), launch_year: None, gal_lbd: None,
+            summary_vi: "Mặt Trăng duy nhất có khí quyển dày đặc cùng sông hồ & mưa bằng khí mê-tan lỏng.",
+            summary_en: "Only moon with a dense atmosphere and liquid methane rivers, lakes, and rain.",
+        },
+        BodyDef {
+            id: "triton", name_vi: "Mặt Trăng Triton (Sao Hải Vương)", name_en: "Triton (Neptune)",
+            kind: BodyKind::Moon, color: [0.84, 0.80, 0.78], vis_radius_ly: 0.22 * SS_UNIT_LY,
+            au: 30.05, orbit_r_ss: 2.35, period_days: -5.877, l0_deg: 75.0, ecc: 0.0, incl_deg: 156.8, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: Some(9), launch_year: None, gal_lbd: None,
+            summary_vi: "Mặt Trăng lớn duy nhất quay ngược chiều (156,8°), vốn là vật thể Kuiper bị bắt giữ.",
+            summary_en: "Only large moon with a retrograde (156.8°) orbit—a captured Kuiper Belt world.",
+        },
+        // Major Milky Way IAU (l°, b°, dist_ly) Landmarks!
+        BodyDef {
+            id: "proxima", name_vi: "Proxima Centauri (4,24 ly)", name_en: "Proxima Centauri (4.24 ly)",
+            kind: BodyKind::Landmark, color: [1.0, 0.45, 0.32], vis_radius_ly: 42.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((313.9, -1.9, 420.0)),
+            summary_vi: "Cách 4,24 ly · Ngôi sao gần Mặt Trời nhất, có ngoại hành tinh đất đá Proxima b.",
+            summary_en: "4.24 ly · Nearest star to the Sun, hosting rocky exoplanet Proxima Centauri b.",
+        },
+        BodyDef {
+            id: "sirius", name_vi: "Sao Thiên Lang (Sirius · 8,6 ly)", name_en: "Sirius (8.6 ly)",
+            kind: BodyKind::Landmark, color: [0.76, 0.90, 1.0], vis_radius_ly: 60.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((227.2, -8.9, 680.0)),
+            summary_vi: "Cách 8,6 ly · Ngôi sao sáng nhất bầu trời đêm Trái Đất (cấp sáng -1,46).",
+            summary_en: "8.6 ly · Brightest star in Earth's night sky (magnitude -1.46).",
+        },
+        BodyDef {
+            id: "vega", name_vi: "Sao Chức Nữ (Vega · 25 ly)", name_en: "Vega (25 ly)",
+            kind: BodyKind::Landmark, color: [0.74, 0.88, 1.0], vis_radius_ly: 58.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((67.4, 19.2, 820.0)),
+            summary_vi: "Cách 25 ly · Sẽ trở thành Sao Bắc Đẩu của Trái Đất vào khoảng năm 13.700.",
+            summary_en: "25 ly · Earth's future North Star around the year 13,700 AD due to axial precession.",
+        },
+        BodyDef {
+            id: "trappist-1", name_vi: "Hệ TRAPPIST-1 (40 ly · 7 hành tinh)", name_en: "TRAPPIST-1 (40 ly · 7 planets)",
+            kind: BodyKind::Landmark, color: [1.0, 0.42, 0.30], vis_radius_ly: 55.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((69.7, -56.6, 1050.0)),
+            summary_vi: "Cách 40 ly · 7 hành tinh cỡ Trái Đất quay sát sao lùn đỏ, 3 hành tinh trong vùng sự sống.",
+            summary_en: "40 ly · Seven Earth-sized worlds orbiting an ultra-cool dwarf, 3 in the habitable zone.",
+        },
+        BodyDef {
+            id: "betelgeuse", name_vi: "Siêu sao Betelgeuse (548 ly)", name_en: "Betelgeuse (548 ly)",
+            kind: BodyKind::Landmark, color: [1.0, 0.46, 0.22], vis_radius_ly: 95.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((199.8, -8.9, 1550.0)),
+            summary_vi: "Cách 548 ly · Sao siêu khổng lồ đỏ lớn gấp ~760 lần Mặt Trời, sắp nổ siêu tân tinh.",
+            summary_en: "548 ly · Red supergiant ~760× the Sun's radius, nearing a core-collapse supernova.",
+        },
+        BodyDef {
+            id: "pleiades", name_vi: "Cụm sao Thất Nữ (Pleiades · M45)", name_en: "Pleiades Cluster (M45)",
+            kind: BodyKind::Landmark, color: [0.58, 0.80, 1.0], vis_radius_ly: 88.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((166.6, -23.5, 1180.0)),
+            summary_vi: "Cách 444 ly · Cụm sao mở xanh rực gồm >1.000 ngôi sao trẻ mới ~100 triệu năm tuổi.",
+            summary_en: "444 ly · Young open cluster of >1,000 hot blue stars wrapped in reflection nebulae.",
+        },
+        BodyDef {
+            id: "antares", name_vi: "Sao Tâm Tú (Antares · 550 ly)", name_en: "Antares (550 ly)",
+            kind: BodyKind::Landmark, color: [1.0, 0.36, 0.20], vis_radius_ly: 92.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((351.9, 15.1, 1650.0)),
+            summary_vi: "Cách 550 ly · Trái tim rực đỏ của chòm Bọ Cạp, đường kính gấp ~680 lần Mặt Trời.",
+            summary_en: "550 ly · Fiery red supergiant heart of Scorpius, ~680× the Sun's diameter.",
+        },
+        BodyDef {
+            id: "ring-nebula", name_vi: "Tinh vân Chiếc Nhẫn (M57)", name_en: "Ring Nebula (M57)",
+            kind: BodyKind::Landmark, color: [0.42, 0.90, 0.84], vis_radius_ly: 120.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((63.2, 13.9, 2570.0)),
+            summary_vi: "Cách 2.570 ly · Tinh vân hành tinh hình chiếc nhẫn do sao giống Mặt Trời trút vỏ tạo thành.",
+            summary_en: "2,570 ly · Iconic glowing planetary nebula shed by a dying Sun-like star.",
+        },
+        BodyDef {
+            id: "carina-nebula", name_vi: "Tinh vân Thuyền Để (Carina)", name_en: "Carina Nebula (NGC 3372)",
+            kind: BodyKind::Landmark, color: [0.98, 0.54, 0.48], vis_radius_ly: 210.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((287.6, -0.6, 8500.0)),
+            summary_vi: "Cách 8.500 ly · Đại tinh vân nơi JWST chụp 'Vách đá Vũ trụ' và siêu sao Eta Carinae.",
+            summary_en: "8,500 ly · Colossal star-forming complex home to JWST's Cosmic Cliffs & Eta Carinae.",
+        },
+        BodyDef {
+            id: "lmc", name_vi: "Đám mây Magellan Lớn (LMC)", name_en: "Large Magellanic Cloud (LMC)",
+            kind: BodyKind::Landmark, color: [0.78, 0.86, 1.0], vis_radius_ly: 580.0,
+            au: 0.0, orbit_r_ss: 0.0, period_days: 0.0, l0_deg: 0.0, ecc: 0.0, incl_deg: 0.0, node_deg: 0.0, peri_deg: 0.0,
+            parent_idx: None, launch_year: None, gal_lbd: Some((280.5, -32.9, 48000.0)),
+            summary_vi: "Cách 163.000 ly · Thiên hà vệ tinh lớn nhất của Ngân Hà chứa siêu tinh vân Tarantula.",
+            summary_en: "163,000 ly · Largest satellite galaxy of the Milky Way, hosting the Tarantula Nebula.",
+        },
         BodyDef {
             id: "polaris", name_vi: "Polaris (Sao Bắc Đẩu)", name_en: "Polaris (North Star)",
             kind: BodyKind::Landmark, color: [1.0, 0.94, 0.72], vis_radius_ly: 45.0,
@@ -320,10 +546,23 @@ pub fn compute_all_positions(bodies: &[BodyDef], days_since_j2000: f64) -> Vec<(
             sun_pos
         } else if let Some((l, bb, d)) = b.gal_lbd {
             galactic_to_dvec3(l, bb, d, gal_angle)
-        } else if b.id == "voyager1" {
-            let live_au = (166.0 + (sim_year - 2026.97) * 3.57).max(1.0);
-            let r_ly = (64.0 + (live_au - 30.0).max(0.0) * 0.35) * SS_UNIT_LY;
-            sun_pos + DVec3::new(0.69, 0.34, -0.63).normalize() * r_ly
+        } else if matches!(b.id, "voyager1" | "voyager2" | "pioneer10" | "pioneer11" | "newhorizons") {
+            let (au26, rate, dir) = match b.id {
+                "voyager1"    => (166.0, 3.57, DVec3::new( 0.69,  0.34, -0.63)),
+                "voyager2"    => (139.0, 3.24, DVec3::new( 0.48, -0.56, -0.67)),
+                "pioneer10"   => (137.0, 2.51, DVec3::new(-0.87, -0.12,  0.47)),
+                "pioneer11"   => (116.0, 2.36, DVec3::new( 0.84,  0.19, -0.50)),
+                _             => ( 62.0, 2.90, DVec3::new( 0.88, -0.16, -0.44)),
+            };
+            let live_au = (au26 + (sim_year - 2026.97) * rate).max(1.0);
+            let vis_r = if live_au <= 30.0 {
+                15.5 + ((live_au - 1.0) / 29.0) * 48.5
+            } else if live_au <= 600.0 {
+                64.0 + (live_au - 30.0) * 0.45
+            } else {
+                320.5 + ((live_au - 600.0) / 220.0).ln_1p() * 95.0
+            };
+            sun_pos + dir.normalize() * (vis_r * SS_UNIT_LY)
         } else if b.id == "jwst" {
             let earth_pos = out[4].0;
             let dir = (earth_pos - sun_pos).normalize_or_zero();

@@ -25,140 +25,174 @@ impl Rng {
     fn signed(&mut self) -> f32 {
         self.f32() * 2.0 - 1.0
     }
+    /// Approximate Gaussian [-3..3] via sum of 3 uniforms
+    fn gauss(&mut self) -> f32 {
+        (self.f32() + self.f32() + self.f32() - 1.5) * 1.15
+    }
 }
 
 const SPECTRAL: [[f32; 3]; 7] = [
-    [0.62, 0.78, 1.00], // O
-    [0.76, 0.87, 1.00], // B
-    [0.93, 0.96, 1.00], // A
-    [0.99, 0.96, 0.89], // F
-    [1.00, 0.90, 0.72], // G
-    [0.98, 0.74, 0.48], // K
-    [0.90, 0.52, 0.34], // M
+    [0.58, 0.76, 1.00], // O
+    [0.72, 0.85, 1.00], // B
+    [0.90, 0.94, 1.00], // A
+    [0.98, 0.95, 0.86], // F
+    [1.00, 0.87, 0.66], // G
+    [0.96, 0.68, 0.42], // K
+    [0.86, 0.46, 0.28], // M
 ];
-const H2_PINK: [f32; 3] = [0.92, 0.44, 0.58];
+const H2_ROSE: [f32; 3] = [0.90, 0.40, 0.56];
+const CORE_GOLD: [f32; 3] = [1.00, 0.82, 0.54];
 
 fn pick_spectral(rng: &mut Rng, young_arm: bool) -> [f32; 3] {
     let p = rng.f32();
     if young_arm {
         if p < 0.08 { SPECTRAL[0] }
-        else if p < 0.28 { SPECTRAL[1] }
-        else if p < 0.50 { SPECTRAL[2] }
-        else if p < 0.70 { SPECTRAL[3] }
-        else if p < 0.86 { SPECTRAL[4] }
+        else if p < 0.26 { SPECTRAL[1] }
+        else if p < 0.48 { SPECTRAL[2] }
+        else if p < 0.68 { SPECTRAL[3] }
+        else if p < 0.84 { SPECTRAL[4] }
         else { SPECTRAL[5] }
     } else {
-        if p < 0.14 { SPECTRAL[3] }
-        else if p < 0.48 { SPECTRAL[4] }
-        else if p < 0.80 { SPECTRAL[5] }
+        if p < 0.16 { SPECTRAL[3] }
+        else if p < 0.50 { SPECTRAL[4] }
+        else if p < 0.82 { SPECTRAL[5] }
         else { SPECTRAL[6] }
     }
 }
 
-/// Generate realistic organic Barred-Spiral Milky Way + Magellanic Clouds (in light-years!)
+/// Generate realistic ESA Gaia / Hubble-style Organic Barred-Spiral Milky Way + Magellanic Clouds (in light-years!)
 pub fn generate_milky_way(count: usize) -> Vec<StarVertex> {
     let mut rng = Rng(0x2026_1220_CAFE_BABE);
     let mut stars = Vec::with_capacity(count);
 
-    // 4 asymmetric logarithmic arms + Orion Spur
-    let arm_offsets: [f32; 4] = [0.0, 1.62, 3.14, 4.78];
-    let arm_max_r: [f32; 4] = [62_000.0, 56_000.0, 66_000.0, 51_000.0];
-    let pitch_b: f32 = 4.25;
+    // 2 major arms (Scutum-Centaurus, Perseus) + 2 secondary arms (Sagittarius, Norma)
+    // Realistic ~13 deg logarithmic pitch angle (pitch_b = 2.15, NOT a tight snail coil!)
+    let arm_offsets: [f32; 4] = [0.0, 1.65, 3.14, 4.75];
+    let arm_max_r: [f32; 4] = [56_000.0, 48_000.0, 58_000.0, 46_000.0];
+    let pitch_b: f32 = 2.18;
     let bar_angle: f32 = 0.47; // ~27°
 
-    // 220 clumpy OB-associations & H-II star-forming knots along spiral arms
-    let mut clumps: Vec<(f32, f32, f32, f32, bool)> = Vec::with_capacity(220);
-    for c in 0..220 {
+    // 260 organic OB-associations & H-II star-forming knots scattered along arms + Orion Spur
+    let mut clumps: Vec<(f32, f32, f32, f32, bool)> = Vec::with_capacity(260);
+    for c in 0..260 {
         let arm = c % 4;
-        let r = 8_500.0 + rng.f32().powf(0.85) * (arm_max_r[arm] - 12_000.0);
-        let a = arm_offsets[arm] + pitch_b * (r / 7_500.0).ln() + rng.signed() * 0.24;
+        let r = 8_500.0 + rng.f32().powf(0.82) * (arm_max_r[arm] - 11_000.0);
+        let a = arm_offsets[arm] + pitch_b * (r / 8_000.0).ln() + rng.gauss() * 0.28;
         let cx = a.cos() * r;
         let cz = a.sin() * r;
-        let cy = rng.signed() * 550.0;
-        let rad = 900.0 + rng.f32() * 2_800.0;
-        clumps.push((cx, cy, cz, rad, c % 5 == 0));
+        let cy = rng.gauss() * 480.0;
+        let rad = 1_100.0 + rng.f32() * 3_400.0;
+        clumps.push((cx, cy, cz, rad, c % 6 == 0));
     }
 
-    let n_core = (count as f32 * 0.18) as usize;
-    let n_clumps = (count as f32 * 0.14) as usize;
-    let n_mag = (count as f32 * 0.04) as usize;
-    let n_halo = (count as f32 * 0.06) as usize;
-    let n_arms = count - n_core - n_clumps - n_mag - n_halo;
+    let n_core = (count as f32 * 0.16) as usize;
+    let n_disk = (count as f32 * 0.28) as usize; // Continuous exponential inter-arm disk (eliminates harsh black stripes!)
+    let n_clumps = (count as f32 * 0.12) as usize;
+    let n_mag = (count as f32 * 0.025) as usize;
+    let n_halo = (count as f32 * 0.075) as usize;
+    let n_arms = count - n_core - n_disk - n_clumps - n_mag - n_halo;
 
-    // 1. Triaxial Galactic Bulge & Bar (27° tilt)
+    // 1. Warm Golden Triaxial Galactic Bulge & Central Bar (27° tilt)
     for _ in 0..n_core {
-        let u = rng.f32().powf(1.85);
-        let bx = (rng.f32() + rng.f32() - 1.0) * 14_500.0 * (0.2 + 0.8 * u);
-        let bz = (rng.f32() + rng.f32() - 1.0) * 5_600.0 * (0.2 + 0.8 * u);
+        let u = rng.f32().powf(1.55);
+        let bx = rng.gauss() * 9_800.0 * (0.25 + 0.75 * u);
+        let bz = rng.gauss() * 4_200.0 * (0.25 + 0.75 * u);
         let x = bx * bar_angle.cos() - bz * bar_angle.sin();
         let z = bx * bar_angle.sin() + bz * bar_angle.cos();
         let r = (x * x + z * z).sqrt();
-        let y = (rng.f32() + rng.f32() - 1.0) * (3_600.0 * (-r / 9_000.0).exp() + 450.0);
-        let col = pick_spectral(&mut rng, false);
-        let sz = 1.2 + rng.f32() * 1.9;
+        let y = rng.gauss() * (2_600.0 * (-r / 9_000.0).exp() + 420.0);
+        let base_c = pick_spectral(&mut rng, false);
+        let col = [
+            base_c[0] * 0.65 + CORE_GOLD[0] * 0.35,
+            base_c[1] * 0.65 + CORE_GOLD[1] * 0.35,
+            base_c[2] * 0.65 + CORE_GOLD[2] * 0.35,
+        ];
+        let sz = 0.65 + rng.f32().powf(2.2) * 1.45;
         stars.push(StarVertex { pos: [x, y, z], color: col, size: sz, speed_mult: (26_670.0 / r.max(2_500.0)).min(4.0) });
     }
 
-    // 2. Asymmetric Logarithmic Spiral Arms + Outer Galactic S-Warp
-    for i in 0..n_arms {
-        let arm = i % 4;
-        let r = 6_500.0 + rng.f32().powf(0.88) * (arm_max_r[arm] - 6_500.0);
-        let spread = 0.24 + (r / 60_000.0) * 0.65;
-        let a = arm_offsets[arm] + pitch_b * (r / 7_500.0).ln() + (rng.f32() + rng.f32() - 1.0) * spread;
+    // 2. Smooth Exponential Stellar Disk (bridges spiral arms organically with warm older stars)
+    for _ in 0..n_disk {
+        let r = 4_000.0 + (-rng.f32().max(1e-4).ln() * 19_500.0).min(56_000.0);
+        let a = rng.f32() * std::f32::consts::TAU;
         let x = a.cos() * r;
         let z = a.sin() * r;
-        // Real Milky Way outer S-Warp!
+        let thickness = 1_500.0 * (-r / 22_000.0).exp() + 420.0;
+        let y = rng.gauss() * thickness;
+        let c = pick_spectral(&mut rng, false);
+        // Subtle dimmer disk stars so spiral arms & core remain clearly legible
+        let col = [c[0] * 0.68, c[1] * 0.68, c[2] * 0.72];
+        let sz = 0.55 + rng.f32().powf(2.4) * 1.15;
+        stars.push(StarVertex { pos: [x, y, z], color: col, size: sz, speed_mult: (26_670.0 / r.max(2_500.0)).min(4.0) });
+    }
+
+    // 3. Asymmetric Logarithmic Spiral Arms + Dark Inner-Arm Dust Attenuation + S-Warp
+    for i in 0..n_arms {
+        let arm = i % 4;
+        let is_major = arm == 0 || arm == 2;
+        let r = 6_800.0 + rng.f32().powf(0.86) * (arm_max_r[arm] - 6_800.0);
+        let spread = (if is_major { 0.34 } else { 0.44 }) + (r / 58_000.0) * 0.58;
+        let jitter = rng.gauss() * spread;
+        let a = arm_offsets[arm] + pitch_b * (r / 8_000.0).ln() + jitter;
+        let x = a.cos() * r;
+        let z = a.sin() * r;
         let warp = if r > 32_000.0 {
-            ((r - 32_000.0) / 30_000.0).powf(1.6) * 2_400.0 * (a - 0.6).sin()
+            ((r - 32_000.0) / 28_000.0).powf(1.6) * 2_200.0 * (a - 0.6).sin()
         } else {
             0.0
         };
-        let thickness = 1_400.0 * (-r / 22_000.0).exp() + 380.0;
-        let y = warp + (rng.f32() + rng.f32() - 1.0) * thickness;
-        let col = if i % 42 == 0 { H2_PINK } else { pick_spectral(&mut rng, i % 3 != 0) };
-        let sz = 0.9 + rng.f32().powf(2.0) * 2.2;
+        let thickness = 1_250.0 * (-r / 20_000.0).exp() + 340.0;
+        let y = warp + rng.gauss() * thickness;
+        // Subtle warm-sepia dust lane on inner edge of spiral arm (jitter < -0.15)
+        let mut col = if i % 48 == 0 { H2_ROSE } else { pick_spectral(&mut rng, i % 3 != 0) };
+        if jitter < -0.12 && jitter > -0.36 {
+            col = [col[0] * 0.52, col[1] * 0.40, col[2] * 0.34];
+        } else if !is_major {
+            col = [col[0] * 0.80, col[1] * 0.80, col[2] * 0.85];
+        }
+        let sz = 0.60 + rng.f32().powf(2.4) * 1.75;
         stars.push(StarVertex { pos: [x, y, z], color: col, size: sz, speed_mult: (26_670.0 / r.max(2_500.0)).min(4.0) });
     }
 
-    // 3. Clumpy OB-Associations & H-II Star-Forming Regions
+    // 4. Clumpy OB-Associations & H-II Star-Forming Regions
     for i in 0..n_clumps {
         let (cx, cy, cz, rad, is_h2) = clumps[i % clumps.len()];
-        let cr = rng.f32().powf(1.6) * rad;
+        let cr = rng.f32().powf(1.4) * rad;
         let th = rng.f32() * std::f32::consts::TAU;
-        let ph = (rng.signed()).acos();
+        let ph = rng.signed().acos();
         let x = cx + cr * ph.sin() * th.cos();
-        let y = cy + cr * ph.cos() * 0.32;
+        let y = cy + cr * ph.cos() * 0.30;
         let z = cz + cr * ph.sin() * th.sin();
         let r = (x * x + z * z).sqrt();
-        let col = if is_h2 && i % 3 == 0 { H2_PINK } else { pick_spectral(&mut rng, true) };
-        stars.push(StarVertex { pos: [x, y, z], color: col, size: 1.1 + rng.f32() * 1.8, speed_mult: (26_670.0 / r.max(2_500.0)).min(4.0) });
+        let col = if is_h2 && i % 3 == 0 { H2_ROSE } else { pick_spectral(&mut rng, true) };
+        stars.push(StarVertex { pos: [x, y, z], color: col, size: 0.72 + rng.f32().powf(2.0) * 1.45, speed_mult: (26_670.0 / r.max(2_500.0)).min(4.0) });
     }
 
-    // 4. Stellar Halo + Deep Background Stars
+    // 5. Stellar Halo + Deep Background Stars
     for _ in 0..n_halo {
-        let r = 8_000.0 + rng.f32().powf(1.4) * 95_000.0;
+        let r = 12_000.0 + rng.f32().powf(1.2) * 135_000.0;
         let th = rng.f32() * std::f32::consts::TAU;
         let ph = rng.signed().acos();
         let x = r * ph.sin() * th.cos();
-        let y = r * ph.cos() * 0.55;
+        let y = r * ph.cos() * 0.65;
         let z = r * ph.sin() * th.sin();
-        let col = pick_spectral(&mut rng, false);
-        stars.push(StarVertex { pos: [x, y, z], color: col, size: 0.9 + rng.f32() * 1.2, speed_mult: 0.25 });
+        let c = pick_spectral(&mut rng, false);
+        let col = [c[0] * 0.78, c[1] * 0.80, c[2] * 0.86];
+        stars.push(StarVertex { pos: [x, y, z], color: col, size: 0.65 + rng.f32().powf(2.2) * 1.15, speed_mult: 0.15 });
     }
 
-    // 5. Large & Small Magellanic Clouds (Southern Galactic Halo)
-    let lmc_c = [-32_000.0f32, -38_000.0, 62_000.0];
-    let smc_c = [-14_000.0f32, -46_000.0, 74_000.0];
+    // 6. Delicate Irregular Large & Small Magellanic Clouds (natural wispy bars, NOT white snowballs!)
+    let lmc_c = [-32_000.0f32, -36_000.0, 58_000.0];
+    let smc_c = [-14_000.0f32, -44_000.0, 72_000.0];
     for i in 0..n_mag {
         let is_lmc = i < (n_mag * 2 / 3);
-        let (c, max_r) = if is_lmc { (lmc_c, 11_000.0) } else { (smc_c, 6_500.0) };
-        let r = rng.f32().powf(1.3) * max_r;
-        let a = rng.f32() * std::f32::consts::TAU;
-        let x = c[0] + a.cos() * r;
-        let y = c[1] + rng.signed() * (max_r * 0.28);
-        let z = c[2] + a.sin() * r * 0.72;
-        let col = if is_lmc && i % 16 == 0 { H2_PINK } else { pick_spectral(&mut rng, true) };
-        stars.push(StarVertex { pos: [x, y, z], color: col, size: 1.0 + rng.f32() * 1.5, speed_mult: 0.0 });
+        let (c, max_r) = if is_lmc { (lmc_c, 13_500.0) } else { (smc_c, 7_800.0) };
+        let x = c[0] + rng.gauss() * max_r * 0.45;
+        let y = c[1] + rng.gauss() * max_r * 0.16;
+        let z = c[2] + rng.gauss() * max_r * 0.30;
+        let base_c = if is_lmc && i % 14 == 0 { H2_ROSE } else { pick_spectral(&mut rng, true) };
+        let col = [base_c[0] * 0.62, base_c[1] * 0.66, base_c[2] * 0.74];
+        stars.push(StarVertex { pos: [x, y, z], color: col, size: 0.58 + rng.f32().powf(2.2) * 1.05, speed_mult: 0.0 });
     }
 
     stars
