@@ -12,6 +12,7 @@ use crate::renderer::{
     build_camera_matrices, BodyInstance, CosmicGpuResources, CosmicPaintCallback, LineVertex,
     Uniforms,
 };
+use crate::wiki_fetch::{WikiCache, WikiLoadState};
 
 const SPEEDS: &[(f64, &str, &str)] = &[
     (1.0, "1× Thực", "1× Live"),
@@ -208,6 +209,7 @@ pub struct Space3DApp {
     show_legend: bool,
     show_shortcuts_modal: bool,
     toast: Option<(String, String, Instant)>,
+    wiki_cache: WikiCache,
     star_count: usize,
 }
 
@@ -315,6 +317,7 @@ impl Space3DApp {
             show_legend: false,
             show_shortcuts_modal: false,
             toast: None,
+            wiki_cache: WikiCache::default(),
             star_count,
         }
     }
@@ -1490,6 +1493,11 @@ impl eframe::App for Space3DApp {
                         ui.separator();
 
                         if self.wiki_tab == 0 {
+                            let sel_b_vi = self.bodies[self.selected_idx].name_vi;
+                            let sel_b_en = self.bodies[self.selected_idx].name_en;
+                            self.wiki_cache.ensure_fetched(ctx, sel_id, sel_b_vi, sel_b_en, self.vi_lang);
+                            let wiki_snap = self.wiki_cache.snapshot(ctx, sel_id, self.vi_lang);
+
                             egui::ScrollArea::vertical()
                                 .min_scrolled_height(body_h)
                                 .max_height(body_h)
@@ -1497,6 +1505,48 @@ impl eframe::App for Space3DApp {
                                 ui.label(egui::RichText::new(sel_name).strong().size(16.0).color(egui::Color32::from_rgb(212, 168, 83)));
                                 ui.label(egui::RichText::new(sel_kind_lbl).size(11.5).color(egui::Color32::from_rgb(138, 176, 212)));
                                 ui.add_space(6.0);
+
+                                // Live NASA / Wikipedia photograph (async cached, offline-safe)
+                                if let Some((w_state, ref w_tex, ref w_desc, _, ref w_url)) = wiki_snap {
+                                    if let Some(tex) = w_tex {
+                                        let max_w = panel_w - 22.0;
+                                        let max_h = if is_mobile { 155.0 } else { 190.0 };
+                                        let sz = tex.size_vec2();
+                                        let scale = (max_w / sz.x.max(1.0)).min(max_h / sz.y.max(1.0)).min(1.0);
+                                        let draw_sz = sz * scale;
+                                        egui::Frame::NONE
+                                            .fill(egui::Color32::from_rgba_unmultiplied(4, 6, 10, 220))
+                                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36)))
+                                            .corner_radius(6.0)
+                                            .inner_margin(4.0)
+                                            .show(ui, |ui| {
+                                                ui.set_width(max_w);
+                                                ui.vertical_centered(|ui| {
+                                                    ui.add(egui::Image::new((tex.id(), draw_sz)).corner_radius(4.0));
+                                                });
+                                                if w_desc.is_some() || w_url.is_some() {
+                                                    ui.add_space(3.0);
+                                                    ui.horizontal(|ui| {
+                                                        if let Some(desc) = w_desc {
+                                                            ui.label(egui::RichText::new(desc).size(10.5).color(egui::Color32::from_rgb(154, 166, 184)));
+                                                        }
+                                                        if let Some(url) = w_url {
+                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                ui.hyperlink_to(
+                                                                    egui::RichText::new("Wikipedia >").size(10.5).color(egui::Color32::from_rgb(212, 168, 83)),
+                                                                    url,
+                                                                );
+                                                            });
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        ui.add_space(7.0);
+                                    } else if w_state == WikiLoadState::Loading {
+                                        ui.label(egui::RichText::new(if self.vi_lang { "Đang tải ảnh & tư liệu Wikipedia..." } else { "Fetching Wikipedia photo & article..." }).size(10.5).color(egui::Color32::from_rgb(139, 149, 165)));
+                                        ui.add_space(4.0);
+                                    }
+                                }
 
                                 ui.horizontal(|ui| {
                                     if ui.button(if self.vi_lang { "Đo từ đây" } else { "Measure here" }).clicked() {
@@ -1604,6 +1654,23 @@ impl eframe::App for Space3DApp {
                                 ui.label(egui::RichText::new(if self.vi_lang { "Tổng quan" } else { "Overview" }).strong().size(12.5).color(egui::Color32::from_rgb(212, 168, 83)));
                                 ui.add_space(3.0);
                                 ui.label(egui::RichText::new(sel_summary).size(13.0).color(egui::Color32::from_rgb(220, 232, 246)));
+
+                                if let Some((_, _, _, Some(ref ext), ref w_url)) = wiki_snap {
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(if self.vi_lang { "Tư liệu Wikipedia" } else { "Wikipedia Encyclopedia" }).strong().size(12.0).color(egui::Color32::from_rgb(138, 176, 212)));
+                                        if let Some(url) = w_url {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.hyperlink_to(
+                                                    egui::RichText::new(if self.vi_lang { "Đọc đầy đủ >" } else { "Full article >" }).size(11.0).color(egui::Color32::from_rgb(212, 168, 83)),
+                                                    url,
+                                                );
+                                            });
+                                        }
+                                    });
+                                    ui.add_space(3.0);
+                                    ui.label(egui::RichText::new(ext).size(12.2).color(egui::Color32::from_rgb(198, 210, 226)));
+                                }
                             });
                         } else {
                             ui.add(

@@ -5,6 +5,7 @@ mod catalog_ss;
 mod galaxy;
 mod pois_extra;
 mod renderer;
+mod wiki_fetch;
 
 use app::Space3DApp;
 
