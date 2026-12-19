@@ -50,6 +50,7 @@ pub struct Space3DApp {
     measure_a: Option<usize>,
     measure_b: Option<usize>,
     mobile_hud_expanded: bool,
+    show_mobile_more: bool,
     show_wiki: bool,
     wiki_query: String,
     wiki_cat: u8, // 0=All, 1=Solar System, 2=Spacecraft, 3=Milky Way
@@ -138,6 +139,7 @@ impl Space3DApp {
             measure_a: None,
             measure_b: None,
             mobile_hud_expanded: false,
+            show_mobile_more: false,
             show_wiki: false,
             wiki_query: String::new(),
             wiki_cat: 0,
@@ -550,7 +552,7 @@ impl eframe::App for Space3DApp {
                                 ui.label(egui::RichText::new(self.format_distance(self.cam_dist_ly)).size(11.5));
                                 ui.end_row();
                                 ui.label(egui::RichText::new(if self.vi_lang { "Dữ liệu" } else { "Catalog" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
-                                ui.label(egui::RichText::new(format!("{} POI · {:.0} FPS", self.bodies.len(), self.fps)).color(egui::Color32::from_rgb(138, 176, 212)).size(11.5));
+                                ui.label(egui::RichText::new(format!("{} POI · {}K · {:.0} FPS", self.bodies.len(), self.star_count / 1000, self.fps)).color(egui::Color32::from_rgb(138, 176, 212)).size(11.5));
                                 ui.end_row();
                             });
                         }
@@ -583,69 +585,72 @@ impl eframe::App for Space3DApp {
                 });
         }
 
-        // --- SEARCHABLE ASTRO-WIKI & 80+ POI DIRECTORY DRAWER ---
+        // --- SEARCHABLE ASTRO-WIKI & 80+ POI DIRECTORY ---
+        // iPhone: full-width iOS bottom sheet docked above the 1-row bar; Laptop: tall right-side drawer!
         if self.show_wiki {
             let mut fly_req: Option<usize> = None;
-            egui::Area::new(egui::Id::new("wiki_panel"))
-                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, if is_mobile { 64.0 } else { 14.0 }))
-                .show(ctx, |ui| {
-                    egui::Frame::window(ui.style()).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                        let panel_w = if is_mobile { (screen_rect.width() - 28.0).min(360.0) } else { 330.0 };
-                        ui.set_width(panel_w);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(sel_name).strong().size(14.0).color(egui::Color32::from_rgb(223, 179, 92)));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("✕").clicked() { self.show_wiki = false; }
-                            });
-                        });
-                        ui.label(egui::RichText::new(sel_summary).size(12.0).color(egui::Color32::from_rgb(220, 230, 242)));
-                        ui.separator();
-
-                        // Live Search + Category Filters across all 80+ SS & MW POIs
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.wiki_query)
-                                    .desired_width(panel_w - 24.0)
-                                    .hint_text(if self.vi_lang { "Tìm 80+ thiên thể, Kepler, hố đen, tàu..." } else { "Search 80+ planets, Kepler, nebulae, probes..." }),
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            let cats = if self.vi_lang {
-                                [(0u8, "Tất cả"), (1, "Hệ MT"), (2, "Tàu"), (3, "Ngân Hà")]
-                            } else {
-                                [(0u8, "All"), (1, "Solar Sys"), (2, "Probes"), (3, "Milky Way")]
-                            };
-                            for (cid, clbl) in cats {
-                                if ui.selectable_label(self.wiki_cat == cid, clbl).clicked() {
-                                    self.wiki_cat = cid;
-                                }
-                            }
-                        });
-                        ui.add_space(4.0);
-                        let q = self.wiki_query.trim().to_lowercase();
-                        let max_h = if is_mobile { (screen_rect.height() * 0.34).max(160.0) } else { (screen_rect.height() - 280.0).max(200.0) };
-                        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                            for i in 0..self.bodies.len() {
-                                let b = &self.bodies[i];
-                                let cat_ok = match self.wiki_cat {
-                                    1 => b.kind != BodyKind::Landmark && b.kind != BodyKind::GalacticCore && b.kind != BodyKind::Spacecraft,
-                                    2 => b.kind == BodyKind::Spacecraft,
-                                    3 => b.kind == BodyKind::Landmark || b.kind == BodyKind::GalacticCore,
-                                    _ => true,
-                                };
-                                if !cat_ok { continue; }
-                                let nm = if self.vi_lang { b.name_vi } else { b.name_en };
-                                let sm = if self.vi_lang { b.summary_vi } else { b.summary_en };
-                                if !q.is_empty() && !nm.to_lowercase().contains(&q) && !sm.to_lowercase().contains(&q) {
-                                    continue;
-                                }
-                                if ui.selectable_label(self.selected_idx == i, nm).clicked() {
-                                    fly_req = Some(i);
-                                }
-                            }
+            let wiki_area = if is_mobile {
+                egui::Area::new(egui::Id::new("wiki_panel"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -64.0))
+            } else {
+                egui::Area::new(egui::Id::new("wiki_panel"))
+                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 14.0))
+            };
+            wiki_area.show(ctx, |ui| {
+                egui::Frame::window(ui.style()).corner_radius(if is_mobile { 14.0 } else { 8.0 }).inner_margin(10.0).show(ui, |ui| {
+                    let panel_w = if is_mobile { screen_rect.width() - 28.0 } else { 336.0 };
+                    ui.set_width(panel_w);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(sel_name).strong().size(14.0).color(egui::Color32::from_rgb(223, 179, 92)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("✕").clicked() { self.show_wiki = false; }
                         });
                     });
+                    ui.label(egui::RichText::new(sel_summary).size(12.0).color(egui::Color32::from_rgb(220, 230, 242)));
+                    ui.separator();
+
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.wiki_query)
+                            .desired_width(panel_w - 8.0)
+                            .hint_text(if self.vi_lang { "Tìm 80+ thiên thể, Kepler, hố đen, tàu..." } else { "Search 80+ planets, Kepler, nebulae, probes..." }),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let cats = if self.vi_lang {
+                            [(0u8, "Tất cả"), (1, "Hệ MT"), (2, "Tàu"), (3, "Ngân Hà")]
+                        } else {
+                            [(0u8, "All"), (1, "Solar Sys"), (2, "Probes"), (3, "Milky Way")]
+                        };
+                        for (cid, clbl) in cats {
+                            if ui.selectable_label(self.wiki_cat == cid, clbl).clicked() {
+                                self.wiki_cat = cid;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let q = self.wiki_query.trim().to_lowercase();
+                    let max_h = if is_mobile { (screen_rect.height() * 0.30).max(145.0) } else { (screen_rect.height() - 260.0).max(240.0) };
+                    egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                        for i in 0..self.bodies.len() {
+                            let b = &self.bodies[i];
+                            let cat_ok = match self.wiki_cat {
+                                1 => b.kind != BodyKind::Landmark && b.kind != BodyKind::GalacticCore && b.kind != BodyKind::Spacecraft,
+                                2 => b.kind == BodyKind::Spacecraft,
+                                3 => b.kind == BodyKind::Landmark || b.kind == BodyKind::GalacticCore,
+                                _ => true,
+                            };
+                            if !cat_ok { continue; }
+                            let nm = if self.vi_lang { b.name_vi } else { b.name_en };
+                            let sm = if self.vi_lang { b.summary_vi } else { b.summary_en };
+                            if !q.is_empty() && !nm.to_lowercase().contains(&q) && !sm.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            if ui.selectable_label(self.selected_idx == i, nm).clicked() {
+                                fly_req = Some(i);
+                            }
+                        }
+                    });
                 });
+            });
             if let Some(idx) = fly_req {
                 if self.measure_mode {
                     if self.measure_a.is_none() || self.measure_b.is_some() {
@@ -659,71 +664,147 @@ impl eframe::App for Space3DApp {
             }
         }
 
-        // --- BOTTOM SLEEK CONTROL BAR (zero ScrollArea tap-hijacking on iPhone!) ---
+        // --- LAPTOP-ONLY BOTTOM-LEFT KEYBOARD SHORTCUT HINT (hidden on iPhone!) ---
+        if !is_mobile {
+            egui::Area::new(egui::Id::new("kb_hint"))
+                .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -14.0))
+                .show(ctx, |ui| {
+                    egui::Frame::window(ui.style())
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("Space · [ ] · 0–9 · O · B · D · W · Esc")
+                                    .size(10.5)
+                                    .color(egui::Color32::from_rgb(143, 156, 178)),
+                            );
+                        });
+                });
+        }
+
+        // --- IPHONE-ONLY SECONDARY TOOLS POPOVER (keeps bottom bar 1 slim row on iPhone!) ---
+        if is_mobile && self.show_mobile_more {
+            egui::Area::new(egui::Id::new("mobile_more_pop"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-10.0, -64.0))
+                .show(ctx, |ui| {
+                    egui::Frame::window(ui.style())
+                        .corner_radius(12.0)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
+                                    self.show_orbits = !self.show_orbits;
+                                }
+                                if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
+                                    self.measure_mode = !self.measure_mode;
+                                    if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
+                                }
+                                if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
+                                    self.full_bright = !self.full_bright;
+                                }
+                                if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
+                                    self.vi_lang = !self.vi_lang;
+                                }
+                            });
+                        });
+                });
+        }
+
+        // --- BOTTOM CONTROL BAR: Distinct iPhone (1 slim row) vs Laptop (full observatory console) ---
         egui::Area::new(egui::Id::new("hud_bottom"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, if is_mobile { -12.0 } else { -12.0 }))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -12.0))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
-                    .corner_radius(16.0)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .corner_radius(if is_mobile { 22.0 } else { 14.0 })
+                    .inner_margin(egui::Margin::symmetric(if is_mobile { 6 } else { 9 }, 5))
                     .show(ui, |ui| {
-                        ui.set_max_width(screen_rect.width() - 20.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                            // Target Selector
-                            egui::ComboBox::from_id_salt("sel_target")
-                                .selected_text(sel_name)
-                                .width(if is_mobile { 132.0 } else { 165.0 })
-                                .show_ui(ui, |ui| {
-                                    for i in 0..self.bodies.len() {
-                                        let lbl = if self.vi_lang { self.bodies[i].name_vi } else { self.bodies[i].name_en };
-                                        if ui.selectable_label(self.selected_idx == i, lbl).clicked() {
-                                            if self.measure_mode {
-                                                if self.measure_a.is_none() || self.measure_b.is_some() {
-                                                    self.measure_a = Some(i); self.measure_b = None;
-                                                } else {
-                                                    self.measure_b = Some(i);
-                                                }
-                                            } else {
-                                                self.fly_to(i);
+                        if is_mobile {
+                            // iPhone: single slim thumb-friendly row (no multi-row clutter!)
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                                let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
+                                egui::ComboBox::from_id_salt("sel_speed_m")
+                                    .selected_text(sp_lbl)
+                                    .width(78.0)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
+                                            let t = if self.vi_lang { *vi } else { *en };
+                                            if ui.selectable_label(self.speed_idx == idx, t).clicked() {
+                                                self.speed_idx = idx;
                                             }
                                         }
-                                    }
-                                });
-
-                            // Speed Selector
-                            let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
-                            egui::ComboBox::from_id_salt("sel_speed")
-                                .selected_text(sp_lbl)
-                                .width(if is_mobile { 88.0 } else { 96.0 })
-                                .show_ui(ui, |ui| {
-                                    for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
-                                        let t = if self.vi_lang { *vi } else { *en };
-                                        if ui.selectable_label(self.speed_idx == idx, t).clicked() {
-                                            self.speed_idx = idx;
+                                    });
+                                if ui.button(if self.vi_lang { "Ngân Hà" } else { "MW" }).clicked() { self.fly_to(0); }
+                                if ui.button(if self.vi_lang { "Hệ MT" } else { "SS" }).clicked() { self.fly_to(1); }
+                                if ui.selectable_label(self.show_wiki, "Wiki").clicked() {
+                                    self.show_wiki = !self.show_wiki;
+                                    if self.show_wiki { self.show_mobile_more = false; }
+                                }
+                                if ui.selectable_label(self.show_mobile_more, "⋯").clicked() {
+                                    self.show_mobile_more = !self.show_mobile_more;
+                                    if self.show_mobile_more { self.show_wiki = false; }
+                                }
+                            });
+                        } else {
+                            // Laptop / Desktop: full 1-row observatory instrument console
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                                egui::ComboBox::from_id_salt("sel_target")
+                                    .selected_text(sel_name.split(" (").next().unwrap_or(sel_name))
+                                    .width(152.0)
+                                    .show_ui(ui, |ui| {
+                                        for i in 0..self.bodies.len() {
+                                            let lbl = if self.vi_lang { self.bodies[i].name_vi } else { self.bodies[i].name_en };
+                                            if ui.selectable_label(self.selected_idx == i, lbl).clicked() {
+                                                if self.measure_mode {
+                                                    if self.measure_a.is_none() || self.measure_b.is_some() {
+                                                        self.measure_a = Some(i); self.measure_b = None;
+                                                    } else {
+                                                        self.measure_b = Some(i);
+                                                    }
+                                                } else {
+                                                    self.fly_to(i);
+                                                }
+                                            }
                                         }
-                                    }
-                                });
+                                    });
 
-                            if ui.button(if self.vi_lang { "Ngân Hà" } else { "Milky Way" }).clicked() { self.fly_to(0); }
-                            if ui.button(if self.vi_lang { "Hệ MT" } else { "Solar Sys" }).clicked() { self.fly_to(1); }
-                            if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
-                                self.show_orbits = !self.show_orbits;
-                            }
-                            if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
-                                self.measure_mode = !self.measure_mode;
-                                if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
-                            }
-                            if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
-                                self.full_bright = !self.full_bright;
-                            }
-                            if ui.selectable_label(self.show_wiki, "Wiki").clicked() {
-                                self.show_wiki = !self.show_wiki;
-                            }
-                            if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
-                                self.vi_lang = !self.vi_lang;
-                            }
-                        });
+                                let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
+                                egui::ComboBox::from_id_salt("sel_speed")
+                                    .selected_text(sp_lbl)
+                                    .width(90.0)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
+                                            let t = if self.vi_lang { *vi } else { *en };
+                                            if ui.selectable_label(self.speed_idx == idx, t).clicked() {
+                                                self.speed_idx = idx;
+                                            }
+                                        }
+                                    });
+
+                                ui.separator();
+                                if ui.button(if self.vi_lang { "Ngân Hà" } else { "Milky Way" }).clicked() { self.fly_to(0); }
+                                if ui.button(if self.vi_lang { "Hệ MT" } else { "Solar Sys" }).clicked() { self.fly_to(1); }
+                                ui.separator();
+                                if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
+                                    self.show_orbits = !self.show_orbits;
+                                }
+                                if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
+                                    self.measure_mode = !self.measure_mode;
+                                    if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
+                                }
+                                if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
+                                    self.full_bright = !self.full_bright;
+                                }
+                                if ui.selectable_label(self.show_wiki, "Wiki").clicked() {
+                                    self.show_wiki = !self.show_wiki;
+                                }
+                                if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
+                                    self.vi_lang = !self.vi_lang;
+                                }
+                            });
+                        }
                     });
             });
 
