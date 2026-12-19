@@ -462,6 +462,8 @@ pub fn build_universe_bodies() -> Vec<BodyDef> {
         },
     ];
     v.extend(crate::pois_extra::build_extra_pois());
+    v.extend(crate::catalog_ss::build_extra_ss_pois());
+    v.extend(crate::catalog_mw::build_extra_mw_pois());
     v
 }
 

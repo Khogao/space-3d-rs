@@ -111,17 +111,22 @@ pub fn generate_milky_way(count: usize) -> Vec<StarVertex> {
         stars.push(StarVertex { pos: [x, y, z], color: col, size: sz, speed_mult: (26_670.0 / r.max(2_500.0)).min(4.0) });
     }
 
-    // 2. Smooth Exponential Stellar Disk (bridges spiral arms organically with warm older stars)
+    // 2. Smooth Exponential Stellar Disk (organic outer feathering — ZERO hard circular cutoff rim!)
     for _ in 0..n_disk {
-        let r = 4_000.0 + (-rng.f32().max(1e-4).ln() * 19_500.0).min(56_000.0);
+        let mut r = 3_800.0 - rng.f32().max(1e-4).ln() * 16_500.0;
+        if r > 68_000.0 {
+            // Re-sample organically instead of clamping onto a hard circular ring!
+            r = 6_000.0 + rng.f32().powf(1.5) * 52_000.0;
+        }
         let a = rng.f32() * std::f32::consts::TAU;
+        // Slight natural oval eccentricity + irregular outer edge
+        let edge_fade = (1.0 - ((r - 36_000.0).max(0.0) / 34_000.0)).clamp(0.18, 1.0);
         let x = a.cos() * r;
         let z = a.sin() * r;
         let thickness = 1_500.0 * (-r / 22_000.0).exp() + 420.0;
         let y = rng.gauss() * thickness;
         let c = pick_spectral(&mut rng, false);
-        // Subtle dimmer disk stars so spiral arms & core remain clearly legible
-        let col = [c[0] * 0.68, c[1] * 0.68, c[2] * 0.72];
+        let col = [c[0] * 0.68 * edge_fade, c[1] * 0.68 * edge_fade, c[2] * 0.72 * edge_fade];
         let sz = 0.55 + rng.f32().powf(2.4) * 1.15;
         stars.push(StarVertex { pos: [x, y, z], color: col, size: sz, speed_mult: (26_670.0 / r.max(2_500.0)).min(4.0) });
     }

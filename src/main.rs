@@ -1,5 +1,7 @@
 mod app;
 mod astro;
+mod catalog_mw;
+mod catalog_ss;
 mod galaxy;
 mod pois_extra;
 mod renderer;

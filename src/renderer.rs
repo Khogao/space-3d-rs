@@ -284,7 +284,7 @@ impl CosmicGpuResources {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
-        let body_capacity = 256;
+        let body_capacity = 1024;
         let body_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("body_instances"),
             size: (body_capacity * std::mem::size_of::<BodyInstance>()) as u64,
@@ -292,7 +292,7 @@ impl CosmicGpuResources {
             mapped_at_creation: false,
         });
 
-        let line_capacity = 8192;
+        let line_capacity = 16384;
         let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("orbit_lines"),
             size: (line_capacity * std::mem::size_of::<LineVertex>()) as u64,

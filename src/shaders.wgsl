@@ -134,10 +134,10 @@ fn vs_body(@builtin(vertex_index) vid: u32, b: BodyIn) -> BodyOut {
         vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0,  1.0), vec2<f32>(-1.0,  1.0)
     );
     let corner = quad[vid];
-    // Expand quad for Sun corona, Saturn 3D rings, Sgr A* accretion disk, or Earth atmosphere rim
+    // Expand quad for Sun corona, Saturn 3D rings, Sgr A*, Nebulae, Stars, Clusters, Spacecraft
     let sid = i32(b.style_id + 0.5);
     var pad = 1.12;
-    if (sid == 1 || sid == 3 || sid == 4 || sid == 5) {
+    if (sid == 1 || sid == 3 || sid == 4 || sid >= 5) {
         pad = 2.65;
     } else if (sid == 2) {
         pad = 1.18;
@@ -185,6 +185,34 @@ fn world_normal_to_uv(n_world: vec3<f32>, spin_rad: f32, tilt_rad: f32) -> vec2<
     let u_eq = 0.5 + atan2(-nr.z, nr.x) / TAU;
     let v_eq = 0.5 - asin(clamp(nr.y, -1.0, 1.0)) / PI;
     return vec2<f32>(u_eq, v_eq);
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    let h = dot(p, vec2<f32>(127.1, 311.7));
+    return fract(sin(h) * 43758.5453123);
+}
+
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u2 = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), u2.x),
+        mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), u2.x),
+        u2.y
+    );
+}
+
+fn fbm4(p_in: vec2<f32>) -> f32 {
+    var p = p_in;
+    var v = 0.0;
+    var a = 0.5;
+    for (var i = 0; i < 4; i = i + 1) {
+        v += a * vnoise(p);
+        p = p * 2.07 + vec2<f32>(1.7, 9.2);
+        a *= 0.5;
+    }
+    return v;
 }
 
 @fragment
@@ -238,7 +266,116 @@ fn fs_body(in: BodyOut) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
-    // STYLE 5: SOFT OBSERVATORY LANDMARK / SPACECRAFT BEACON
+    // STYLE 6: VOLUMETRIC FILAMENT NEBULA (Domain-Warped Ionized Gas + Dust + Embedded Stars!)
+    // -------------------------------------------------------------------------
+    if (sid == 6) {
+        if (d > 2.55) { discard; }
+        let seed = in.extra.y;
+        let q = in.uv * 1.45 + vec2<f32>(seed * 3.7, seed * 1.9);
+        let warp = vec2<f32>(fbm4(q), fbm4(q + vec2<f32>(5.2, 1.3)));
+        let fil = fbm4(q * 1.35 + warp * 1.65);
+        let dust = smoothstep(0.38, 0.72, fbm4(q * 2.2 - warp * 1.1));
+        let env = smoothstep(2.55, 0.35, d) * smoothstep(0.24, 0.78, fil);
+        // Dual-band emission (H-alpha primary + O-III teal/cyan inner glow)
+        let oiii = vec3<f32>(0.24, 0.76, 0.88);
+        let gas_col = mix(in.color * 0.85, oiii, smoothstep(0.55, 0.88, fil) * smoothstep(1.6, 0.2, d));
+        let darkened = gas_col * mix(0.22, 1.28, dust);
+        // Embedded newborn stars twinkling inside the nebula
+        let cell = floor((in.uv + vec2<f32>(seed)) * 11.0);
+        let local = fract((in.uv + vec2<f32>(seed)) * 11.0) - vec2<f32>(0.5);
+        let st_h = hash21(cell);
+        var spark = 0.0;
+        if (st_h > 0.88 && d < 1.75) {
+            spark = exp(-dot(local, local) * 65.0) * smoothstep(1.75, 0.3, d);
+        }
+        let col = aces_tonemap(darkened * 1.35 + vec3<f32>(0.92, 0.96, 1.0) * spark * 2.2);
+        let alpha = clamp(env * 0.78 + spark * 0.9, 0.0, 1.0);
+        if (alpha < 0.01) { discard; }
+        return vec4<f32>(col, alpha);
+    }
+
+    // -------------------------------------------------------------------------
+    // STYLE 7: PHOTOSPHERIC STAR / SUPERGIANT WITH OPTICAL DIFFRACTION SPIKES
+    // -------------------------------------------------------------------------
+    if (sid == 7) {
+        if (d > 2.55) { discard; }
+        let spike_x = exp(-abs(in.uv.y) * 28.0) * exp(-abs(in.uv.x) * 1.55);
+        let spike_y = exp(-abs(in.uv.x) * 28.0) * exp(-abs(in.uv.y) * 1.55);
+        let spikes = (spike_x + spike_y) * 0.52;
+        if (d <= 0.62) {
+            let z = sqrt(max(1.0 - (d / 0.62) * (d / 0.62), 0.0));
+            let gran = 0.86 + 0.24 * fbm4(in.uv * 7.5 + vec2<f32>(u.params.y * 0.06, in.extra.y));
+            let limb = mix(0.52, 1.35, pow(z, 0.45));
+            let core_c = mix(in.color, vec3<f32>(1.0, 0.99, 0.96), pow(z, 1.6) * 0.65);
+            return vec4<f32>(aces_tonemap(core_c * gran * limb * 1.35), 1.0);
+        }
+        let corona = pow(max(1.0 - (d - 0.62) / 1.9, 0.0), 3.6) * 0.62;
+        let alpha = clamp(corona + spikes, 0.0, 1.0);
+        if (alpha < 0.008) { discard; }
+        let col = mix(in.color, vec3<f32>(1.0, 0.98, 0.94), clamp(spikes * 0.8, 0.0, 1.0));
+        return vec4<f32>(aces_tonemap(col * 1.25), alpha);
+    }
+
+    // -------------------------------------------------------------------------
+    // STYLE 8: SPARKLING GLOBULAR / OPEN STAR CLUSTER & SATELLITE GALAXY
+    // -------------------------------------------------------------------------
+    if (sid == 8) {
+        if (d > 2.45) { discard; }
+        let seed = in.extra.y;
+        let g1 = (in.uv + vec2<f32>(seed * 1.3, seed * 2.7)) * 16.0;
+        let c1 = floor(g1);
+        let f1 = fract(g1) - vec2<f32>(0.5);
+        let h1 = hash21(c1);
+        let jitter = vec2<f32>(hash21(c1 + vec2<f32>(11.3, 4.1)) - 0.5, hash21(c1 + vec2<f32>(3.7, 19.2)) - 0.5) * 0.65;
+        let density = smoothstep(2.35, 0.15, d);
+        var star_pt = 0.0;
+        if (h1 > 1.0 - density * 0.72) {
+            let sd = length(f1 - jitter);
+            star_pt = exp(-sd * sd * 75.0) * (0.6 + 0.6 * hash21(c1 + vec2<f32>(7.1, 2.3)));
+        }
+        let core_mist = exp(-d * d * 2.8) * 0.42;
+        let col = mix(in.color, vec3<f32>(1.0, 0.97, 0.90), clamp(star_pt * 0.8 + core_mist * 0.4, 0.0, 1.0));
+        let alpha = clamp(star_pt * 0.95 + core_mist, 0.0, 1.0);
+        if (alpha < 0.01) { discard; }
+        return vec4<f32>(aces_tonemap(col * 1.3), alpha);
+    }
+
+    // -------------------------------------------------------------------------
+    // STYLE 9: METALLIC SPACECRAFT / SOLAR-WING TELESCOPE SILHOUETTE
+    // -------------------------------------------------------------------------
+    if (sid == 9) {
+        if (d > 2.2) { discard; }
+        // Rotate silhouette slightly for dynamic 3D spacecraft attitude
+        let ang = 0.42 + in.extra.y * 0.25;
+        let ca = cos(ang);
+        let sa = sin(ang);
+        let p = vec2<f32>(in.uv.x * ca - in.uv.y * sa, in.uv.x * sa + in.uv.y * ca);
+        // Twin solar array wings (dark bronze-blue metallic grid)
+        let in_wing = abs(p.x) > 0.34 && abs(p.x) < 1.65 && abs(p.y) < 0.28;
+        // Central metallic bus + gold MLI foil
+        let in_bus = abs(p.x) <= 0.36 && abs(p.y) < 0.42;
+        // High-gain antenna dish at +Y
+        let dish_d = length(p - vec2<f32>(0.0, 0.62));
+        let in_dish = dish_d < 0.34;
+        if (in_bus) {
+            let shade = 0.72 + 0.45 * (1.0 - abs(p.x) * 2.0);
+            return vec4<f32>(vec3<f32>(0.92, 0.76, 0.38) * shade, 1.0);
+        }
+        if (in_dish) {
+            let rim = 0.78 + 0.32 * (1.0 - dish_d / 0.34);
+            return vec4<f32>(vec3<f32>(0.88, 0.91, 0.96) * rim, 1.0);
+        }
+        if (in_wing) {
+            let grid = 0.78 + 0.22 * step(0.14, fract(p.x * 7.0)) * step(0.18, fract(p.y * 6.0));
+            return vec4<f32>(vec3<f32>(0.42, 0.34, 0.22) * grid + vec3<f32>(0.10, 0.14, 0.22), 1.0);
+        }
+        let beacon = exp(-d * d * 4.5) * 0.35;
+        if (beacon < 0.01) { discard; }
+        return vec4<f32>(in.color, beacon);
+    }
+
+    // -------------------------------------------------------------------------
+    // STYLE 5: SOFT OBSERVATORY MARKER (Fallback)
     // -------------------------------------------------------------------------
     if (sid == 5) {
         if (d > 2.4) { discard; }

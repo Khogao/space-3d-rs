@@ -10,7 +10,7 @@
 <script type="module">
 import init, * as bindings from './space-3d-rs-f50331715c61c922.js';
 
-const wasm = await init({ module_or_path: './space-3d-rs-a26861cbdff69913_bg.wasm' });
+const wasm = await init({ module_or_path: './space-3d-rs-d50a8993e2fa36a8_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -38,7 +38,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       z-index: 99;
     }
   </style>
-<link rel="modulepreload" href="./space-3d-rs-f50331715c61c922.js" crossorigin="anonymous" integrity="sha384-X5gOL/ZFwNjN+P/qjPhRKOZkg0+6eyyVznEJ5JKMBC2vuRY6Wwb4Xd/vC4kea02M"><link rel="preload" href="./space-3d-rs-a26861cbdff69913_bg.wasm" crossorigin="anonymous" integrity="sha384-FupB7IVCJmjztUO4zD/a+S7NDVcopFfNR98QjPu0zqNjTcFNX9Y3t8yg4kAmszxb" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./space-3d-rs-f50331715c61c922.js" crossorigin="anonymous" integrity="sha384-X5gOL/ZFwNjN+P/qjPhRKOZkg0+6eyyVznEJ5JKMBC2vuRY6Wwb4Xd/vC4kea02M"><link rel="preload" href="./space-3d-rs-d50a8993e2fa36a8_bg.wasm" crossorigin="anonymous" integrity="sha384-WQYZTy2qo7RNenafjvMnNHyQuzznLdAdwUAS6YmrXhC1iF1wfahY4mBO+KM7mYIp" as="fetch" type="application/wasm"></head>
 <body>
   <div id="loading">
     <div>SPACE 3D RS // RUST + WGPU</div>

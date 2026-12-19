@@ -341,8 +341,38 @@ impl eframe::App for Space3DApp {
                         "sun" => 1.0,
                         "earth" => 2.0,
                         "saturn" => 3.0,
-                        "sgr-a" => 4.0,
-                        _ if b.kind == BodyKind::Landmark || b.kind == BodyKind::Spacecraft => 5.0,
+                        "sgr-a" | "cygnus-x1" | "gaia-bh1" | "gaia-bh2" | "gaia-bh3"
+                        | "v616-mon" | "grs1915" | "ss433" | "gro1655" | "cygnus-x3" => 4.0,
+                        _ if b.kind == BodyKind::Spacecraft => 9.0,
+                        _ if b.kind == BodyKind::Landmark => {
+                            let id = b.id;
+                            let nm = b.name_en;
+                            if nm.contains("Nebula") || nm.contains("Pillars") || nm.contains("Supernova")
+                                || nm.contains("SNR") || nm.contains("Bubble") || nm.contains("Cassiopeia")
+                                || nm.contains("Starburst") || nm.contains("Arm") || nm.contains("Spur")
+                                || id.contains("neb") || id.contains("snr") || id == "horsehead" || id == "tarantula"
+                                || id == "ic443" || id == "sh2-155" || id == "ngc7023" || id == "m78" || id == "m20"
+                                || id == "m17" || id == "m27" || id == "m76" || id == "m97" || id == "eskimo"
+                                || id == "hourglass" || id == "blinking" || id == "ghost-jup" || id == "ant-neb"
+                                || id == "red-rect" || id == "butterfly-neb" || id == "california" || id == "pelican"
+                                || id == "north-am" || id == "crescent" || id == "wizard" || id == "pacman"
+                                || id == "elephant" || id == "gum-nebula" || id == "witch-head" || id == "running-chk"
+                                || id == "statue-lib" || id == "ngc6357" || id == "cat-paw" || id == "ngc2818"
+                                || id == "ngc2440" || id == "cas-a" || id == "cas-b" || id == "puppis-a"
+                            {
+                                6.0 // Volumetric filament nebula!
+                            } else if nm.contains("Cluster") || nm.contains("Cloud") || nm.contains("Galaxy")
+                                || nm.contains("Messier") || nm.contains("Tucanae") || nm.contains("Centauri")
+                                || nm.contains("Stream") || nm.contains("Overdensity") || nm.contains("Wanderer")
+                                || nm.contains("Association") || nm.contains("Pleiades") || id == "lmc" || id == "smc"
+                                || id == "omega-cen" || id == "arches" || id == "quintuplet" || id == "westerlund1"
+                                || id == "westerlund2" || id == "trapezium" || id == "m24"
+                            {
+                                8.0 // Sparkling star cluster / satellite galaxy!
+                            } else {
+                                7.0 // Photospheric star / supergiant with diffraction spikes!
+                            }
+                        }
                         _ => 0.0,
                     };
                     // Map each celestial body to its real NASA photographic tile in planets_atlas.jpg (0..11)
@@ -360,7 +390,10 @@ impl eframe::App for Space3DApp {
                         "pluto"   => (6.0, -153.290, 122.50, 0.12),
                         _         => (-1.0,  24.0,     0.0,  0.0),
                     };
-                    let spin_rad = if b.id == "earth" {
+                    let spin_rad = if style_id >= 6.0 {
+                        // Deterministic per-POI seed for unique procedural nebula filaments / star clusters / craft angle
+                        (i as f32) * 1.618_034
+                    } else if b.id == "earth" {
                         // Exact real-time UTC subsolar longitude alignment!
                         let utc_sec = self.sim_unix_sec.rem_euclid(86400.0);
                         let utc_hours = utc_sec / 3600.0;
@@ -462,16 +495,38 @@ impl eframe::App for Space3DApp {
                     },
                 ));
 
-                // Crisp 3D Floating Observatory Labels (screen-space projected, collision-avoided!)
+                // Crisp 3D Floating Observatory Labels (prioritized, capped for clean iPhone 14 Pro Max & Laptop views, clickable!)
                 let painter = ui.painter();
-                let mut placed_lbls: Vec<egui::Rect> = Vec::with_capacity(16);
-                let font_id = egui::FontId::proportional(if is_mobile { 10.5 } else { 11.0 });
+                let mut placed_lbls: Vec<egui::Rect> = Vec::with_capacity(24);
+                let mut clickable_lbls: Vec<(usize, egui::Rect)> = Vec::with_capacity(24);
+                let max_labels = if is_mobile { 13 } else { 22 };
+                let font_id = egui::FontId::proportional(if is_mobile { 11.0 } else { 11.5 });
+                let in_galactic = self.cam_dist_ly > 15.0;
+
+                // Prioritize: selected target -> Sun/Sgr A*/8 planets -> nearest visible POIs
+                let mut cand: Vec<(u8, f64, usize)> = Vec::with_capacity(64);
                 for (i, b) in self.bodies.iter().enumerate() {
                     let (pos_ly, exists) = positions[i];
                     if !exists { continue; }
-                    let in_galactic = self.cam_dist_ly > 15.0;
                     if in_galactic && b.parent_idx.is_some() { continue; }
                     if !in_galactic && b.kind == BodyKind::Landmark && i != self.selected_idx { continue; }
+                    let prio = if i == self.selected_idx {
+                        0
+                    } else if b.id == "sun" || b.id == "sgr-a" || b.kind == BodyKind::Planet {
+                        1
+                    } else if matches!(b.id, "moon" | "iss" | "jwst" | "voyager1" | "halley" | "pluto" | "polaris" | "orion-nebula" | "pillars" | "crab-nebula" | "omega-cen" | "lmc" | "betelgeuse" | "sirius") {
+                        2
+                    } else {
+                        3
+                    };
+                    cand.push((prio, pos_ly.distance_squared(cam_pos), i));
+                }
+                cand.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
+
+                for (_, _, i) in cand {
+                    if placed_lbls.len() >= max_labels { break; }
+                    let b = &self.bodies[i];
+                    let pos_ly = positions[i].0;
                     let is_sel = i == self.selected_idx;
                     let rel = (pos_ly - cam_pos).as_vec3();
                     let clip = view_proj * glam::Vec4::new(rel.x, rel.y, rel.z, 1.0);
@@ -480,7 +535,7 @@ impl eframe::App for Space3DApp {
                     if ndc.z < 0.0 || ndc.z > 1.0 { continue; }
                     let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
                     let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
-                    if sx < rect.left() + 12.0 || sx > rect.right() - 80.0 || sy < rect.top() + 56.0 || sy > rect.bottom() - 96.0 {
+                    if sx < rect.left() + 12.0 || sx > rect.right() - 84.0 || sy < rect.top() + 58.0 || sy > rect.bottom() - 88.0 {
                         continue;
                     }
                     let txt = if self.vi_lang { b.name_vi } else { b.name_en };
@@ -492,14 +547,15 @@ impl eframe::App for Space3DApp {
                     );
                     let pos = egui::pos2(sx + 10.0, sy - galley.size().y * 0.5);
                     let pill = egui::Rect::from_min_size(pos - egui::vec2(5.0, 2.0), galley.size() + egui::vec2(10.0, 4.0));
-                    if !is_sel && placed_lbls.iter().any(|r| r.intersects(pill.expand(2.0))) {
+                    if !is_sel && placed_lbls.iter().any(|r| r.intersects(pill.expand(3.0))) {
                         continue;
                     }
                     placed_lbls.push(pill);
+                    clickable_lbls.push((i, pill));
                     painter.rect(
                         pill,
                         4.0,
-                        egui::Color32::from_rgba_unmultiplied(16, 20, 28, 222),
+                        egui::Color32::from_rgba_unmultiplied(16, 20, 28, 224),
                         egui::Stroke::new(
                             1.0_f32,
                             if is_sel {
@@ -511,6 +567,24 @@ impl eframe::App for Space3DApp {
                         egui::StrokeKind::Inside,
                     );
                     painter.galley(pos, galley, egui::Color32::WHITE);
+                }
+
+                // Single-click directly on any 3D floating label pill selects & flies to that body!
+                if resp.clicked() {
+                    if let Some(tap_pos) = resp.interact_pointer_pos() {
+                        if let Some((hit_idx, _)) = clickable_lbls.iter().find(|(_, r)| r.expand(4.0).contains(tap_pos)) {
+                            let idx = *hit_idx;
+                            if self.measure_mode {
+                                if self.measure_a.is_none() || self.measure_b.is_some() {
+                                    self.measure_a = Some(idx); self.measure_b = None;
+                                } else {
+                                    self.measure_b = Some(idx);
+                                }
+                            } else {
+                                self.fly_to(idx);
+                            }
+                        }
+                    }
                 }
             });
 
@@ -524,18 +598,19 @@ impl eframe::App for Space3DApp {
         };
 
         egui::Area::new(egui::Id::new("hud_top"))
-            .fixed_pos(egui::pos2(10.0, 12.0))
+            .fixed_pos(egui::pos2(10.0, if is_mobile { 14.0 } else { 12.0 }))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::symmetric(11, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            // 2px Astrolabe Brass indicator bar + sentence-case target name
-                            ui.label(egui::RichText::new("▌").color(egui::Color32::from_rgb(223, 179, 92)).size(14.0));
+                            // Painted 3x14 Astrolabe Brass indicator bar (zero missing-glyph boxes!)
+                            let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 15.0), egui::Sense::hover());
+                            ui.painter().rect_filled(bar_rect, 1.5, egui::Color32::from_rgb(223, 179, 92));
                             ui.label(egui::RichText::new(sel_name.split(" (").next().unwrap_or(sel_name)).strong().size(14.5).color(egui::Color32::from_rgb(236, 242, 250)));
                             if is_mobile {
-                                let icon = if self.mobile_hud_expanded { "▴" } else { "▾" };
+                                let icon = if self.mobile_hud_expanded { "^" } else { "v" };
                                 if ui.small_button(icon).clicked() {
                                     self.mobile_hud_expanded = !self.mobile_hud_expanded;
                                 }
@@ -579,7 +654,7 @@ impl eframe::App for Space3DApp {
                                 _ => (if self.vi_lang { "📏 Chọn 2 thiên thể ở thanh dưới để đo..." } else { "📏 Pick 2 bodies below to measure..." }).to_string(),
                             };
                             ui.label(egui::RichText::new(label).color(egui::Color32::from_rgb(212, 168, 83)).strong());
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("×").clicked() {
                                 self.measure_mode = false; self.measure_a = None; self.measure_b = None;
                             }
                         });
@@ -615,7 +690,7 @@ impl eframe::App for Space3DApp {
 
             let wiki_area = if is_mobile {
                 egui::Area::new(egui::Id::new("wiki_panel"))
-                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -64.0))
+                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -70.0))
             } else {
                 egui::Area::new(egui::Id::new("wiki_panel"))
                     .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 14.0))
@@ -625,15 +700,15 @@ impl eframe::App for Space3DApp {
                     .corner_radius(if is_mobile { 14.0 } else { 8.0 })
                     .inner_margin(12.0)
                     .show(ui, |ui| {
-                        let panel_w = if is_mobile { screen_rect.width() - 24.0 } else { 348.0 };
+                        let panel_w = if is_mobile { screen_rect.width() - 20.0 } else { 356.0 };
                         let body_h = if is_mobile {
-                            (screen_rect.height() * 0.56).clamp(280.0, 520.0)
+                            (screen_rect.height() * 0.58).clamp(320.0, 560.0)
                         } else {
                             (screen_rect.height() - 180.0).max(320.0)
                         };
                         ui.set_width(panel_w);
 
-                        // Header + Tab Switcher (Info vs 80+ POI Index)
+                        // Header + Tab Switcher (Info vs 349 POI Index)
                         ui.horizontal(|ui| {
                             let tab0 = if self.vi_lang { "Thông tin" } else { "Info" };
                             let tab1 = if self.vi_lang {
@@ -644,7 +719,7 @@ impl eframe::App for Space3DApp {
                             if ui.selectable_label(self.wiki_tab == 0, tab0).clicked() { self.wiki_tab = 0; }
                             if ui.selectable_label(self.wiki_tab == 1, tab1).clicked() { self.wiki_tab = 1; }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("✕").clicked() { self.show_wiki = false; }
+                                if ui.small_button("×").clicked() { self.show_wiki = false; }
                             });
                         });
                         ui.separator();
@@ -661,7 +736,11 @@ impl eframe::App for Space3DApp {
                                     if ui.button(if self.vi_lang { "Đo khoảng cách từ đây" } else { "Measure from here" }).clicked() {
                                         measure_req = Some(self.selected_idx);
                                     }
-                                    if ui.button(if self.vi_lang { "Xem mục lục 80+ POI →" } else { "Browse 80+ POIs →" }).clicked() {
+                                    if ui.button(if self.vi_lang {
+                                        format!("Mục lục {} POI >", self.bodies.len())
+                                    } else {
+                                        format!("Browse {} POIs >", self.bodies.len())
+                                    }).clicked() {
                                         self.wiki_tab = 1;
                                     }
                                 });
@@ -850,22 +929,22 @@ impl eframe::App for Space3DApp {
                 });
         }
 
-        // --- BOTTOM CONTROL BAR: Distinct iPhone (1 slim row) vs Laptop (full observatory console) ---
+        // --- BOTTOM CONTROL BAR: Tuned for iPhone 14 Pro Max (430x932) vs Laptop ---
         egui::Area::new(egui::Id::new("hud_bottom"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -12.0))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, if is_mobile { -18.0 } else { -12.0 }))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
                     .corner_radius(if is_mobile { 22.0 } else { 14.0 })
-                    .inner_margin(egui::Margin::symmetric(if is_mobile { 6 } else { 9 }, 5))
+                    .inner_margin(egui::Margin::symmetric(if is_mobile { 7 } else { 9 }, 5))
                     .show(ui, |ui| {
                         if is_mobile {
-                            // iPhone: single slim thumb-friendly row (no multi-row clutter!)
+                            // iPhone 14 Pro Max (430pt): single slim thumb-friendly row above Home Indicator!
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
                                 let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
                                 egui::ComboBox::from_id_salt("sel_speed_m")
                                     .selected_text(sp_lbl)
-                                    .width(78.0)
+                                    .width(86.0)
                                     .show_ui(ui, |ui| {
                                         for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
                                             let t = if self.vi_lang { *vi } else { *en };
@@ -880,7 +959,7 @@ impl eframe::App for Space3DApp {
                                     self.show_wiki = !self.show_wiki;
                                     if self.show_wiki { self.show_mobile_more = false; }
                                 }
-                                if ui.selectable_label(self.show_mobile_more, "⋯").clicked() {
+                                if ui.selectable_label(self.show_mobile_more, "...").clicked() {
                                     self.show_mobile_more = !self.show_mobile_more;
                                     if self.show_mobile_more { self.show_wiki = false; }
                                 }
