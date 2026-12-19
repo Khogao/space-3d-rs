@@ -686,14 +686,15 @@ fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     let rim = pow(1.0 - max(dot(n, v_dir), 0.0), 2.8) * 0.28;
 
     let albedo = in.color.rgb;
-    let lit = if (u.params.z > 0.5) {
-        albedo * (0.68 + 0.38 * ndotl) + vec3<f32>(1.0, 0.96, 0.88) * spec * 0.65
+    var lit: vec3<f32>;
+    if (u.params.z > 0.5) {
+        lit = albedo * (0.68 + 0.38 * ndotl) + vec3<f32>(1.0, 0.96, 0.88) * spec * 0.65;
     } else {
-        albedo * (0.14 + 0.98 * ndotl)
+        lit = albedo * (0.14 + 0.98 * ndotl)
             + albedo * vec3<f32>(0.55, 0.72, 1.0) * earth_fill
             + mix(vec3<f32>(1.0, 0.97, 0.92), albedo, metal * 0.65) * spec * 1.15
-            + vec3<f32>(0.68, 0.80, 1.0) * rim
-    };
+            + vec3<f32>(0.68, 0.80, 1.0) * rim;
+    }
 
     return vec4<f32>(aces_tonemap(lit), 1.0);
 }
