@@ -52,6 +52,7 @@ pub struct Space3DApp {
     mobile_hud_expanded: bool,
     show_mobile_more: bool,
     show_wiki: bool,
+    wiki_tab: u8, // 0=Article Info, 1=80+ POI Index
     wiki_query: String,
     wiki_cat: u8, // 0=All, 1=Solar System, 2=Spacecraft, 3=Milky Way
     star_count: usize,
@@ -141,6 +142,7 @@ impl Space3DApp {
             mobile_hud_expanded: false,
             show_mobile_more: false,
             show_wiki: false,
+            wiki_tab: 0,
             wiki_query: String::new(),
             wiki_cat: 0,
             star_count,
@@ -586,9 +588,31 @@ impl eframe::App for Space3DApp {
         }
 
         // --- SEARCHABLE ASTRO-WIKI & 80+ POI DIRECTORY ---
-        // iPhone: full-width iOS bottom sheet docked above the 1-row bar; Laptop: tall right-side drawer!
+        // iPhone: tall full-width iOS bottom sheet (~68% screen height) with 2 tabs (Info / 80+ Index);
+        // Laptop: tall right-side docked observatory drawer!
         if self.show_wiki {
             let mut fly_req: Option<usize> = None;
+            let mut measure_req: Option<usize> = None;
+            let sel_b = &self.bodies[self.selected_idx];
+            let sel_kind_lbl = match sel_b.kind {
+                BodyKind::GalacticCore => if self.vi_lang { "Lõi Thiên Hà (Hố đen siêu khối lượng)" } else { "Galactic Core (SMBH)" },
+                BodyKind::Star => if self.vi_lang { "Ngôi sao trung tâm (G2V)" } else { "Central Star (G2V)" },
+                BodyKind::Planet => if self.vi_lang { "Hành tinh (Hệ Mặt Trời)" } else { "Planet (Solar System)" },
+                BodyKind::Dwarf => if self.vi_lang { "Hành tinh lùn / Tiểu hành tinh" } else { "Dwarf Planet / Asteroid" },
+                BodyKind::Moon => if self.vi_lang { "Vệ tinh tự nhiên (Mặt Trăng)" } else { "Natural Satellite (Moon)" },
+                BodyKind::Comet => if self.vi_lang { "Sao chổi / Vật thể liên sao" } else { "Comet / Interstellar Object" },
+                BodyKind::Spacecraft => if self.vi_lang { "Tàu vũ trụ / Kính thiên văn" } else { "Spacecraft / Telescope" },
+                BodyKind::Landmark => if self.vi_lang { "Danh thắng Dải Ngân Hà" } else { "Milky Way Deep-Sky Landmark" },
+            };
+            let dist_sun_ly = positions[self.selected_idx].0.distance(sun_pos);
+            let dist_core_ly = positions[self.selected_idx].0.length();
+            let sel_period = sel_b.period_days;
+            let sel_ecc = sel_b.ecc;
+            let sel_incl = sel_b.incl_deg;
+            let sel_launch = sel_b.launch_year;
+            let sel_gal_lbd = sel_b.gal_lbd;
+            let sel_au_real = sel_b.au;
+
             let wiki_area = if is_mobile {
                 egui::Area::new(egui::Id::new("wiki_panel"))
                     .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -64.0))
@@ -597,60 +621,174 @@ impl eframe::App for Space3DApp {
                     .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 14.0))
             };
             wiki_area.show(ctx, |ui| {
-                egui::Frame::window(ui.style()).corner_radius(if is_mobile { 14.0 } else { 8.0 }).inner_margin(10.0).show(ui, |ui| {
-                    let panel_w = if is_mobile { screen_rect.width() - 28.0 } else { 336.0 };
-                    ui.set_width(panel_w);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(sel_name).strong().size(14.0).color(egui::Color32::from_rgb(223, 179, 92)));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() { self.show_wiki = false; }
-                        });
-                    });
-                    ui.label(egui::RichText::new(sel_summary).size(12.0).color(egui::Color32::from_rgb(220, 230, 242)));
-                    ui.separator();
-
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.wiki_query)
-                            .desired_width(panel_w - 8.0)
-                            .hint_text(if self.vi_lang { "Tìm 80+ thiên thể, Kepler, hố đen, tàu..." } else { "Search 80+ planets, Kepler, nebulae, probes..." }),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        let cats = if self.vi_lang {
-                            [(0u8, "Tất cả"), (1, "Hệ MT"), (2, "Tàu"), (3, "Ngân Hà")]
+                egui::Frame::window(ui.style())
+                    .corner_radius(if is_mobile { 14.0 } else { 8.0 })
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        let panel_w = if is_mobile { screen_rect.width() - 24.0 } else { 348.0 };
+                        let body_h = if is_mobile {
+                            (screen_rect.height() * 0.56).clamp(280.0, 520.0)
                         } else {
-                            [(0u8, "All"), (1, "Solar Sys"), (2, "Probes"), (3, "Milky Way")]
+                            (screen_rect.height() - 180.0).max(320.0)
                         };
-                        for (cid, clbl) in cats {
-                            if ui.selectable_label(self.wiki_cat == cid, clbl).clicked() {
-                                self.wiki_cat = cid;
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                    let q = self.wiki_query.trim().to_lowercase();
-                    let max_h = if is_mobile { (screen_rect.height() * 0.30).max(145.0) } else { (screen_rect.height() - 260.0).max(240.0) };
-                    egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                        for i in 0..self.bodies.len() {
-                            let b = &self.bodies[i];
-                            let cat_ok = match self.wiki_cat {
-                                1 => b.kind != BodyKind::Landmark && b.kind != BodyKind::GalacticCore && b.kind != BodyKind::Spacecraft,
-                                2 => b.kind == BodyKind::Spacecraft,
-                                3 => b.kind == BodyKind::Landmark || b.kind == BodyKind::GalacticCore,
-                                _ => true,
+                        ui.set_width(panel_w);
+
+                        // Header + Tab Switcher (Info vs 80+ POI Index)
+                        ui.horizontal(|ui| {
+                            let tab0 = if self.vi_lang { "Thông tin" } else { "Info" };
+                            let tab1 = if self.vi_lang {
+                                format!("Mục lục ({})", self.bodies.len())
+                            } else {
+                                format!("Index ({})", self.bodies.len())
                             };
-                            if !cat_ok { continue; }
-                            let nm = if self.vi_lang { b.name_vi } else { b.name_en };
-                            let sm = if self.vi_lang { b.summary_vi } else { b.summary_en };
-                            if !q.is_empty() && !nm.to_lowercase().contains(&q) && !sm.to_lowercase().contains(&q) {
-                                continue;
-                            }
-                            if ui.selectable_label(self.selected_idx == i, nm).clicked() {
-                                fly_req = Some(i);
-                            }
+                            if ui.selectable_label(self.wiki_tab == 0, tab0).clicked() { self.wiki_tab = 0; }
+                            if ui.selectable_label(self.wiki_tab == 1, tab1).clicked() { self.wiki_tab = 1; }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("✕").clicked() { self.show_wiki = false; }
+                            });
+                        });
+                        ui.separator();
+
+                        if self.wiki_tab == 0 {
+                            // --- TAB 0: RICH ASTRONOMICAL ARTICLE & INFOBOX ---
+                            egui::ScrollArea::vertical().max_height(body_h).show(ui, |ui| {
+                                ui.label(egui::RichText::new(sel_name).strong().size(16.0).color(egui::Color32::from_rgb(223, 179, 92)));
+                                ui.label(egui::RichText::new(sel_kind_lbl).size(11.5).color(egui::Color32::from_rgb(138, 176, 212)));
+                                ui.add_space(6.0);
+
+                                // Quick Action Row
+                                ui.horizontal(|ui| {
+                                    if ui.button(if self.vi_lang { "Đo khoảng cách từ đây" } else { "Measure from here" }).clicked() {
+                                        measure_req = Some(self.selected_idx);
+                                    }
+                                    if ui.button(if self.vi_lang { "Xem mục lục 80+ POI →" } else { "Browse 80+ POIs →" }).clicked() {
+                                        self.wiki_tab = 1;
+                                    }
+                                });
+                                ui.add_space(8.0);
+
+                                // Structured Astronomical Infobox
+                                egui::Frame::NONE
+                                    .fill(egui::Color32::from_rgba_unmultiplied(24, 30, 44, 210))
+                                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42)))
+                                    .corner_radius(6.0)
+                                    .inner_margin(9.0)
+                                    .show(ui, |ui| {
+                                        ui.set_width(panel_w - 22.0);
+                                        egui::Grid::new("wiki_infobox").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
+                                            let kcol = egui::Color32::from_rgb(143, 156, 178);
+                                            if sel_au_real > 0.0 {
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Khoảng cách Mặt Trời" } else { "Heliocentric Dist" }).color(kcol).size(11.5));
+                                                let lmin = sel_au_real * 8.3167;
+                                                let lstr = if lmin >= 60.0 { format!("{:.2} AU ({:.1}h c)", sel_au_real, lmin / 60.0) } else { format!("{:.3} AU ({:.1}m c)", sel_au_real, lmin) };
+                                                ui.label(egui::RichText::new(lstr).strong().size(11.5));
+                                                ui.end_row();
+                                            } else if dist_sun_ly > 1.0 {
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Cách Hệ Mặt Trời" } else { "Dist from Sun" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(format!("{:.0} ly", dist_sun_ly)).strong().size(11.5));
+                                                ui.end_row();
+                                            }
+                                            ui.label(egui::RichText::new(if self.vi_lang { "Cách tâm Ngân Hà" } else { "Galactocentric R" }).color(kcol).size(11.5));
+                                            ui.label(egui::RichText::new(format!("{:.0} ly", dist_core_ly)).size(11.5));
+                                            ui.end_row();
+
+                                            if sel_period.abs() > 0.0 {
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Chu kỳ quỹ đạo" } else { "Orbital Period" }).color(kcol).size(11.5));
+                                                let pstr = if sel_period.abs() >= 365.25 {
+                                                    format!("{:.2} {}", sel_period.abs() / 365.25, if self.vi_lang { "năm" } else { "yr" })
+                                                } else if sel_period.abs() < 1.0 {
+                                                    format!("{:.1} {}", sel_period.abs() * 24.0, if self.vi_lang { "giờ" } else { "hr" })
+                                                } else {
+                                                    format!("{:.2} {}", sel_period.abs(), if self.vi_lang { "ngày" } else { "d" })
+                                                };
+                                                ui.label(egui::RichText::new(pstr).size(11.5));
+                                                ui.end_row();
+                                            }
+                                            if sel_ecc > 0.0 {
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Độ lệch tâm (e)" } else { "Eccentricity (e)" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(format!("{:.4}", sel_ecc)).size(11.5));
+                                                ui.end_row();
+                                            }
+                                            if sel_incl.abs() > 0.0 {
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Độ nghiêng quỹ đạo" } else { "Inclination" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(format!("{:.2}°", sel_incl)).size(11.5));
+                                                ui.end_row();
+                                            }
+                                            if let Some(ly) = sel_launch {
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Mốc thời gian" } else { "Epoch / Launch" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(format!("{:.0}", ly)).size(11.5));
+                                                ui.end_row();
+                                            }
+                                            if let Some((gl, gb, _)) = sel_gal_lbd {
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Tọa độ Thiên Hà (l, b)" } else { "Galactic (l, b)" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(format!("{:.1}°, {:+.1}°", gl, gb)).size(11.5));
+                                                ui.end_row();
+                                            }
+                                        });
+                                    });
+
+                                ui.add_space(10.0);
+                                ui.label(egui::RichText::new(if self.vi_lang { "Tổng quan" } else { "Overview" }).strong().size(12.5).color(egui::Color32::from_rgb(223, 179, 92)));
+                                ui.add_space(3.0);
+                                ui.label(egui::RichText::new(sel_summary).size(13.0).color(egui::Color32::from_rgb(228, 236, 246)));
+                                ui.add_space(10.0);
+                                ui.label(egui::RichText::new(if self.vi_lang {
+                                    "Mẹo điều khiển: Chạm trực tiếp vào bất kỳ thiên thể nào trên màn hình để bay tới; dùng 2 ngón tay chụm/mở để xuyên suốt từ quỹ đạo ISS ra toàn bộ Dải Ngân Hà trong 1 không gian f64 duy nhất."
+                                } else {
+                                    "Tip: Tap any celestial body directly on screen to focus; pinch with two fingers to zoom seamlessly from ISS orbit out to the full Milky Way in one unified f64 space."
+                                }).size(11.5).color(egui::Color32::from_rgb(143, 156, 178)));
+                            });
+                        } else {
+                            // --- TAB 1: FULL-HEIGHT SEARCHABLE 80+ POI DIRECTORY ---
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.wiki_query)
+                                    .desired_width(panel_w - 8.0)
+                                    .hint_text(if self.vi_lang { "Tìm 80+ thiên thể, Kepler, hố đen, tàu..." } else { "Search 80+ planets, Kepler, nebulae, probes..." }),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                let cats = if self.vi_lang {
+                                    [(0u8, "Tất cả"), (1, "Hệ MT"), (2, "Tàu"), (3, "Ngân Hà")]
+                                } else {
+                                    [(0u8, "All"), (1, "Solar Sys"), (2, "Probes"), (3, "Milky Way")]
+                                };
+                                for (cid, clbl) in cats {
+                                    if ui.selectable_label(self.wiki_cat == cid, clbl).clicked() {
+                                        self.wiki_cat = cid;
+                                    }
+                                }
+                            });
+                            ui.add_space(5.0);
+                            let q = self.wiki_query.trim().to_lowercase();
+                            egui::ScrollArea::vertical().max_height((body_h - 68.0).max(200.0)).show(ui, |ui| {
+                                for i in 0..self.bodies.len() {
+                                    let b = &self.bodies[i];
+                                    let cat_ok = match self.wiki_cat {
+                                        1 => b.kind != BodyKind::Landmark && b.kind != BodyKind::GalacticCore && b.kind != BodyKind::Spacecraft,
+                                        2 => b.kind == BodyKind::Spacecraft,
+                                        3 => b.kind == BodyKind::Landmark || b.kind == BodyKind::GalacticCore,
+                                        _ => true,
+                                    };
+                                    if !cat_ok { continue; }
+                                    let nm = if self.vi_lang { b.name_vi } else { b.name_en };
+                                    let sm = if self.vi_lang { b.summary_vi } else { b.summary_en };
+                                    if !q.is_empty() && !nm.to_lowercase().contains(&q) && !sm.to_lowercase().contains(&q) {
+                                        continue;
+                                    }
+                                    if ui.selectable_label(self.selected_idx == i, nm).clicked() {
+                                        fly_req = Some(i);
+                                    }
+                                }
+                            });
                         }
                     });
-                });
             });
+            if let Some(m_idx) = measure_req {
+                self.measure_mode = true;
+                self.measure_a = Some(m_idx);
+                self.measure_b = None;
+                self.wiki_tab = 1;
+            }
             if let Some(idx) = fly_req {
                 if self.measure_mode {
                     if self.measure_a.is_none() || self.measure_b.is_some() {
@@ -660,6 +798,7 @@ impl eframe::App for Space3DApp {
                     }
                 } else {
                     self.fly_to(idx);
+                    self.wiki_tab = 0;
                 }
             }
         }
