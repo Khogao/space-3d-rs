@@ -1,0 +1,513 @@
+use eframe::egui;
+use eframe::egui_wgpu;
+use glam::DVec3;
+use web_time::Instant;
+
+use crate::astro::{
+    build_universe_bodies, compute_all_positions, kepler_offset_ly, solar_gal_pos, BodyDef,
+    BodyKind, J2000_UNIX_SEC, SOLAR_GAL_R_LY,
+};
+use crate::galaxy::generate_milky_way;
+use crate::renderer::{
+    build_camera_matrices, BodyInstance, CosmicGpuResources, CosmicPaintCallback, LineVertex,
+    Uniforms,
+};
+
+const SPEEDS: &[(f64, &str, &str)] = &[
+    (1.0, "1× Thực", "1× Live"),
+    (60.0, "1 Phút/s", "1 Min/s"),
+    (3600.0, "1 Giờ/s", "1 Hr/s"),
+    (86400.0, "1 Ngày/s", "1 Day/s"),
+    (604800.0, "1 Tuần/s", "1 Wk/s"),
+    (2592000.0, "1 Tháng/s", "1 Mo/s"),
+    (31557600.0, "1 Năm/s", "1 Yr/s"),
+    (3.15576e10, "1K Năm/s", "1K Yr/s"),
+    (3.15576e13, "1M Năm/s", "1M Yr/s"),
+    (0.0, "Tạm dừng", "Paused"),
+];
+
+pub struct Space3DApp {
+    bodies: Vec<BodyDef>,
+    selected_idx: usize,
+    // Floating-Origin f64 Orbital Camera
+    cam_target_ly: DVec3,
+    cam_yaw: f64,
+    cam_pitch: f64,
+    cam_dist_ly: f64,
+    desired_dist_ly: f64,
+    // Simulation Clock
+    sim_unix_sec: f64,
+    speed_idx: usize,
+    prev_speed_idx: usize,
+    last_frame: Instant,
+    start_time: Instant,
+    fps: f32,
+    // Modes & UI
+    vi_lang: bool,
+    show_orbits: bool,
+    full_bright: bool,
+    measure_mode: bool,
+    measure_a: Option<usize>,
+    measure_b: Option<usize>,
+    mobile_hud_expanded: bool,
+    show_wiki: bool,
+    star_count: usize,
+}
+
+impl Space3DApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // Native Metal M1 Pro easily handles 1.2M instanced stars at 120 FPS; WASM/iPhone uses 220K!
+        #[cfg(target_arch = "wasm32")]
+        let star_count = 220_000;
+        #[cfg(not(target_arch = "wasm32"))]
+        let star_count = 1_200_000;
+
+        let stars = generate_milky_way(star_count);
+        if let Some(render_state) = cc.wgpu_render_state.as_ref() {
+            let gpu = CosmicGpuResources::new(&render_state.device, render_state.target_format, &stars);
+            render_state.renderer.write().callback_resources.insert(gpu);
+        }
+
+        // Restrained observatory matte-charcoal theme
+        let mut visuals = egui::Visuals::dark();
+        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(12, 14, 18, 224);
+        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(12, 14, 18, 220);
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+        cc.egui_ctx.set_visuals(visuals);
+
+        let bodies = build_universe_bodies();
+        // Start at Dec 2026 Unix time
+        let now_unix = 1_797_718_800.0;
+        let (sun_pos, _) = solar_gal_pos((now_unix - J2000_UNIX_SEC) / 86400.0);
+
+        Self {
+            bodies,
+            selected_idx: 1, // Sun (Solar System overview — scroll out to seamlessly see the entire Milky Way!)
+            cam_target_ly: sun_pos,
+            cam_yaw: 0.72,
+            cam_pitch: 0.56,
+            cam_dist_ly: 0.0095, // Shows full Solar System; zoom in to ISS (0.00018) or out to Milky Way (95,000)!
+            desired_dist_ly: 0.0095,
+            sim_unix_sec: now_unix,
+            speed_idx: 0,
+            prev_speed_idx: 0,
+            last_frame: Instant::now(),
+            start_time: Instant::now(),
+            fps: 60.0,
+            vi_lang: true,
+            show_orbits: true,
+            full_bright: false,
+            measure_mode: false,
+            measure_a: None,
+            measure_b: None,
+            mobile_hud_expanded: false,
+            show_wiki: false,
+            star_count,
+        }
+    }
+
+    fn fly_to(&mut self, idx: usize) {
+        self.selected_idx = idx;
+        let b = &self.bodies[idx];
+        self.desired_dist_ly = match b.id {
+            "sgr-a" => 78_000.0, // Full Milky Way overview!
+            "sun" => 0.0095,     // Full Solar System overview!
+            "iss" | "jwst" | "moon" => b.vis_radius_ly * 7.5,
+            _ if b.kind == BodyKind::Landmark => (b.vis_radius_ly * 18.0).max(2500.0),
+            _ => (b.vis_radius_ly * 5.2).max(0.00025),
+        };
+    }
+
+    fn format_distance(&self, ly: f64) -> String {
+        if ly >= 1.0 {
+            format!("{:.1} ly", ly)
+        } else {
+            let au = ly * 63_241.077;
+            if au >= 0.01 {
+                format!("{:.3} AU ({:.1}M km)", au, au * 149.6)
+            } else {
+                format!("{:.0} km", au * 149_597_870.0)
+            }
+        }
+    }
+}
+
+impl eframe::App for Space3DApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f64().min(0.1);
+        self.last_frame = now;
+        if dt > 0.0 {
+            self.fps = self.fps * 0.9 + (1.0 / dt as f32) * 0.1;
+        }
+
+        // Advance simulation clock
+        let time_scale = SPEEDS[self.speed_idx].0;
+        self.sim_unix_sec += dt * time_scale;
+        let days_since_j2000 = (self.sim_unix_sec - J2000_UNIX_SEC) / 86400.0;
+        let sim_year = 2000.0 + days_since_j2000 / 365.25;
+
+        // Keyboard shortcuts (Space, [, ], 0-9, O, B, D, L, Esc)
+        ctx.input(|inp| {
+            if inp.key_pressed(egui::Key::Space) {
+                if self.speed_idx == SPEEDS.len() - 1 {
+                    self.speed_idx = self.prev_speed_idx;
+                } else {
+                    self.prev_speed_idx = self.speed_idx;
+                    self.speed_idx = SPEEDS.len() - 1;
+                }
+            }
+            if inp.key_pressed(egui::Key::OpenBracket) || inp.key_pressed(egui::Key::Comma) {
+                self.speed_idx = self.speed_idx.saturating_sub(1);
+            }
+            if inp.key_pressed(egui::Key::CloseBracket) || inp.key_pressed(egui::Key::Period) {
+                self.speed_idx = (self.speed_idx + 1).min(SPEEDS.len() - 2);
+            }
+            if inp.key_pressed(egui::Key::O) { self.show_orbits = !self.show_orbits; }
+            if inp.key_pressed(egui::Key::B) { self.full_bright = !self.full_bright; }
+            if inp.key_pressed(egui::Key::D) {
+                self.measure_mode = !self.measure_mode;
+                if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
+            }
+            if inp.key_pressed(egui::Key::L) { self.vi_lang = !self.vi_lang; }
+            if inp.key_pressed(egui::Key::W) { self.show_wiki = !self.show_wiki; }
+            if inp.key_pressed(egui::Key::Escape) {
+                if self.measure_mode { self.measure_mode = false; self.measure_a = None; self.measure_b = None; }
+                else if self.show_wiki { self.show_wiki = false; }
+                else { self.fly_to(0); } // Zoom out to full Milky Way!
+            }
+            if inp.key_pressed(egui::Key::Num0) { self.fly_to(0); } // Milky Way Overview
+            if inp.key_pressed(egui::Key::Num1) { self.fly_to(2); } // Mercury
+            if inp.key_pressed(egui::Key::Num2) { self.fly_to(3); } // Venus
+            if inp.key_pressed(egui::Key::Num3) { self.fly_to(4); } // Earth
+            if inp.key_pressed(egui::Key::Num4) { self.fly_to(5); } // Mars
+            if inp.key_pressed(egui::Key::Num5) { self.fly_to(6); } // Jupiter
+            if inp.key_pressed(egui::Key::Num6) { self.fly_to(7); } // Saturn
+            if inp.key_pressed(egui::Key::Num7) { self.fly_to(8); } // Uranus
+            if inp.key_pressed(egui::Key::Num8) { self.fly_to(9); } // Neptune
+            if inp.key_pressed(egui::Key::Num9) { self.fly_to(1); } // Solar System Overview
+        });
+
+        // Compute exact f64 positions of ALL celestial bodies in unified Milky Way space
+        let positions = compute_all_positions(&self.bodies, days_since_j2000);
+        let (sun_pos, gal_angle) = solar_gal_pos(days_since_j2000);
+
+        // Smoothly follow selected target & animate logarithmic zoom across 10 orders of magnitude!
+        let target_pos = positions[self.selected_idx].0;
+        let lerp_t = (dt * 7.0).min(1.0);
+        self.cam_target_ly = self.cam_target_ly.lerp(target_pos, lerp_t);
+        let log_cur = self.cam_dist_ly.ln();
+        let log_des = self.desired_dist_ly.ln();
+        self.cam_dist_ly = (log_cur + (log_des - log_cur) * (dt * 6.0).min(1.0)).exp();
+
+        let screen_rect = ctx.screen_rect();
+        let is_mobile = screen_rect.width() < 760.0;
+
+        // Full-bleed 3D wgpu Canvas + Touch / Mouse Orbit & Logarithmic Pinch/Scroll Zoom
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(4, 5, 7)))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+
+                // Orbit 360° drag
+                if resp.dragged() {
+                    let delta = resp.drag_delta();
+                    self.cam_yaw -= (delta.x as f64) * 0.0065;
+                    self.cam_pitch = (self.cam_pitch + (delta.y as f64) * 0.0065).clamp(-1.52, 1.52);
+                }
+
+                // Smooth logarithmic scroll + iPhone 2-finger pinch zoom!
+                let (scroll_y, pinch) = ui.input(|i| (i.raw_scroll_delta.y, i.zoom_delta()));
+                if scroll_y.abs() > 0.1 {
+                    let factor = (-scroll_y as f64 * 0.0028).exp();
+                    self.desired_dist_ly = (self.desired_dist_ly * factor).clamp(0.00004, 240_000.0);
+                }
+                if (pinch - 1.0).abs() > 0.001 {
+                    self.desired_dist_ly = (self.desired_dist_ly / pinch as f64).clamp(0.00004, 240_000.0);
+                }
+
+                let aspect = rect.width() / rect.height().max(1.0);
+                let (cam_pos, view_proj, cam_right, cam_up) = build_camera_matrices(
+                    self.cam_target_ly,
+                    self.cam_yaw,
+                    self.cam_pitch,
+                    self.cam_dist_ly,
+                    aspect,
+                );
+
+                // Build floating-origin f32 body instances (sorted back-to-front from camera)
+                let mut body_insts: Vec<(f64, BodyInstance)> = Vec::with_capacity(self.bodies.len());
+                for (i, b) in self.bodies.iter().enumerate() {
+                    let (pos_ly, exists) = positions[i];
+                    if !exists { continue; }
+                    let rel = pos_ly - cam_pos;
+                    let dist = rel.length();
+                    // Hide microscopic Solar System planets when zoomed far out at galactic scale (> 50 ly)
+                    if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 { continue; }
+                    let style_id = match b.id {
+                        "sun" => 1.0,
+                        "earth" => 2.0,
+                        "saturn" => 3.0,
+                        "sgr-a" => 4.0,
+                        _ if b.kind == BodyKind::Landmark || b.kind == BodyKind::Spacecraft => 5.0,
+                        _ => 0.0,
+                    };
+                    // Ensure Sun remains visible as a crisp gold beacon when zoomed out in Milky Way!
+                    let rad = if b.id == "sun" && self.cam_dist_ly > 20.0 {
+                        (self.cam_dist_ly * 0.008).min(380.0) as f32
+                    } else {
+                        b.vis_radius_ly as f32
+                    };
+                    body_insts.push((
+                        dist,
+                        BodyInstance {
+                            rel_pos: rel.as_vec3().to_array(),
+                            radius: rad,
+                            color: b.color,
+                            style_id,
+                        },
+                    ));
+                }
+                body_insts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                let gpu_bodies: Vec<BodyInstance> = body_insts.into_iter().map(|x| x.1).collect();
+
+                // Build 3D orbit lines (Solar System J2000 ellipses + Milky Way Solar Orbit + Distance Ruler!)
+                let mut lines: Vec<LineVertex> = Vec::with_capacity(2048);
+                if self.show_orbits {
+                    if self.cam_dist_ly < 40.0 {
+                        // Planetary J2000 3D ellipses around Sun
+                        for (i, b) in self.bodies.iter().enumerate() {
+                            if b.parent_idx == Some(1) && b.period_days > 0.0 {
+                                let is_sel = i == self.selected_idx;
+                                let col = if is_sel {
+                                    [0.83, 0.66, 0.33, 0.72]
+                                } else {
+                                    [1.0, 1.0, 1.0, 0.14]
+                                };
+                                let segs = 96;
+                                for s in 0..segs {
+                                    let d0 = (s as f64 / segs as f64) * b.period_days;
+                                    let d1 = ((s + 1) as f64 / segs as f64) * b.period_days;
+                                    let p0 = (sun_pos + kepler_offset_ly(b, d0) - cam_pos).as_vec3().to_array();
+                                    let p1 = (sun_pos + kepler_offset_ly(b, d1) - cam_pos).as_vec3().to_array();
+                                    lines.push(LineVertex { rel_pos: p0, color: col });
+                                    lines.push(LineVertex { rel_pos: p1, color: col });
+                                }
+                            }
+                        }
+                    } else {
+                        // Solar System's 26,670-ly Galactic Orbit around Sgr A*
+                        let col = [0.83, 0.66, 0.33, 0.35];
+                        let segs = 128;
+                        for s in 0..segs {
+                            let a0 = (s as f64 / segs as f64) * std::f64::consts::TAU;
+                            let a1 = ((s + 1) as f64 / segs as f64) * std::f64::consts::TAU;
+                            let p0 = (DVec3::new(a0.cos() * SOLAR_GAL_R_LY, 65.0, a0.sin() * SOLAR_GAL_R_LY) - cam_pos).as_vec3().to_array();
+                            let p1 = (DVec3::new(a1.cos() * SOLAR_GAL_R_LY, 65.0, a1.sin() * SOLAR_GAL_R_LY) - cam_pos).as_vec3().to_array();
+                            lines.push(LineVertex { rel_pos: p0, color: col });
+                            lines.push(LineVertex { rel_pos: p1, color: col });
+                        }
+                    }
+                }
+
+                // 3D Distance Ruler Laser (A <-> B)
+                if let (Some(ia), Some(ib)) = (self.measure_a, self.measure_b) {
+                    let pa = (positions[ia].0 - cam_pos).as_vec3().to_array();
+                    let pb = (positions[ib].0 - cam_pos).as_vec3().to_array();
+                    lines.push(LineVertex { rel_pos: pa, color: [0.98, 0.84, 0.38, 0.95] });
+                    lines.push(LineVertex { rel_pos: pb, color: [0.98, 0.84, 0.38, 0.95] });
+                }
+
+                let uniforms = Uniforms {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
+                    cam_up: [cam_up.x, cam_up.y, cam_up.z, 0.0],
+                    cam_pos_gal: [cam_pos.x as f32, cam_pos.y as f32, cam_pos.z as f32, 0.0],
+                    sun_rel: [(sun_pos.x - cam_pos.x) as f32, (sun_pos.y - cam_pos.y) as f32, (sun_pos.z - cam_pos.z) as f32, 0.0],
+                    params: [
+                        gal_angle as f32,
+                        now.duration_since(self.start_time).as_secs_f32(),
+                        if self.full_bright { 1.0 } else { 0.0 },
+                        self.cam_dist_ly as f32,
+                    ],
+                };
+
+                ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                    rect,
+                    CosmicPaintCallback {
+                        uniforms,
+                        bodies: gpu_bodies,
+                        lines,
+                        draw_stars: true,
+                    },
+                ));
+            });
+
+        // --- TOP-LEFT OBSERVATORY TELEMETRY HUD (auto-collapses to 1-line pill on iPhone!) ---
+        let sel_name: &'static str = if self.vi_lang { self.bodies[self.selected_idx].name_vi } else { self.bodies[self.selected_idx].name_en };
+        let sel_summary: &'static str = if self.vi_lang { self.bodies[self.selected_idx].summary_vi } else { self.bodies[self.selected_idx].summary_en };
+        let scale_tag = if self.cam_dist_ly > 20.0 {
+            if self.vi_lang { "NGÂN HÀ // KHÔNG GIAN F64 THỐNG NHẤT" } else { "MILKY WAY // UNIFIED F64 SPACE" }
+        } else {
+            if self.vi_lang { "HỆ MẶT TRỜI // KHÔNG GIAN F64 THỐNG NHẤT" } else { "SOLAR SYSTEM // UNIFIED F64 SPACE" }
+        };
+
+        egui::Area::new(egui::Id::new("hud_top"))
+            .fixed_pos(egui::pos2(10.0, if is_mobile { 44.0 } else { 12.0 }))
+            .show(ctx, |ui| {
+                egui::Frame::window(ui.style())
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("SPACE 3D RS").strong().color(egui::Color32::from_rgb(212, 168, 83)));
+                            ui.label(egui::RichText::new(format!("· {:.0} FPS", self.fps)).monospace().size(11.0).color(egui::Color32::from_rgb(138, 176, 212)));
+                            if is_mobile {
+                                let icon = if self.mobile_hud_expanded { "▴" } else { "▾" };
+                                if ui.small_button(icon).clicked() {
+                                    self.mobile_hud_expanded = !self.mobile_hud_expanded;
+                                }
+                            }
+                        });
+                        if !is_mobile || self.mobile_hud_expanded {
+                            ui.label(egui::RichText::new(scale_tag).monospace().size(9.5).color(egui::Color32::from_rgb(140, 150, 168)));
+                            ui.separator();
+                            egui::Grid::new("kv_grid").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
+                                ui.label(if self.vi_lang { "MỤC TIÊU" } else { "TARGET" });
+                                ui.label(egui::RichText::new(sel_name).color(egui::Color32::from_rgb(212, 168, 83)).strong());
+                                ui.end_row();
+                                ui.label(if self.vi_lang { "NĂM MÔ PHỎNG" } else { "SIM YEAR" });
+                                ui.label(egui::RichText::new(format!("{:.2}", sim_year)).monospace());
+                                ui.end_row();
+                                ui.label(if self.vi_lang { "TẦM ZOOM (F64)" } else { "CAM DIST (F64)" });
+                                ui.label(egui::RichText::new(self.format_distance(self.cam_dist_ly)).monospace());
+                                ui.end_row();
+                                ui.label(if self.vi_lang { "SỐ SAO GPU" } else { "GPU STARS" });
+                                ui.label(egui::RichText::new(format!("{}K (wgpu)", self.star_count / 1000)).monospace());
+                                ui.end_row();
+                            });
+                        }
+                    });
+            });
+
+        // --- DISTANCE RULER BANNER ---
+        if self.measure_mode {
+            egui::Area::new(egui::Id::new("measure_hud"))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, if is_mobile { 92.0 } else { 14.0 }))
+                .show(ctx, |ui| {
+                    egui::Frame::window(ui.style()).corner_radius(8.0).inner_margin(8.0).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let label = match (self.measure_a, self.measure_b) {
+                                (Some(a), Some(b)) => {
+                                    let d = positions[a].0.distance(positions[b].0);
+                                    let na = if self.vi_lang { self.bodies[a].name_vi } else { self.bodies[a].name_en };
+                                    let nb = if self.vi_lang { self.bodies[b].name_vi } else { self.bodies[b].name_en };
+                                    format!("📏 {} ↔ {}: {}", na, nb, self.format_distance(d))
+                                }
+                                (Some(a), None) => format!("📏 A: {} → Chọn điểm B...", self.bodies[a].name_vi),
+                                _ => (if self.vi_lang { "📏 Chọn 2 thiên thể ở thanh dưới để đo..." } else { "📏 Pick 2 bodies below to measure..." }).to_string(),
+                            };
+                            ui.label(egui::RichText::new(label).color(egui::Color32::from_rgb(212, 168, 83)).strong());
+                            if ui.small_button("✕").clicked() {
+                                self.measure_mode = false; self.measure_a = None; self.measure_b = None;
+                            }
+                        });
+                    });
+                });
+        }
+
+        // --- WIKI DRAWER ---
+        if self.show_wiki {
+            egui::Area::new(egui::Id::new("wiki_panel"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, if is_mobile { 94.0 } else { 14.0 }))
+                .show(ctx, |ui| {
+                    egui::Frame::window(ui.style()).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                        ui.set_max_width(if is_mobile { screen_rect.width() - 28.0 } else { 310.0 });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(sel_name).strong().size(14.0).color(egui::Color32::from_rgb(212, 168, 83)));
+                            if ui.small_button("✕").clicked() { self.show_wiki = false; }
+                        });
+                        ui.separator();
+                        ui.label(sel_summary);
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(if self.vi_lang {
+                            "Mẹo: Cuộn chuột / chụm 2 ngón tay để bay xuyên 10 bậc độ lớn từ ISS → Hệ Mặt Trời → Dải Ngân Hà trong 1 không gian f64 duy nhất!"
+                        } else {
+                            "Tip: Scroll or pinch to fly seamlessly across 10 orders of magnitude from ISS → Solar System → Milky Way in one unified f64 space!"
+                        }).size(11.0).color(egui::Color32::from_rgb(140, 150, 168)));
+                    });
+                });
+        }
+
+        // --- BOTTOM SLEEK 1-ROW CONTROL BAR ---
+        egui::Area::new(egui::Id::new("hud_bottom"))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, if is_mobile { -22.0 } else { -12.0 }))
+            .show(ctx, |ui| {
+                egui::Frame::window(ui.style())
+                    .corner_radius(18.0)
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::horizontal().max_width(screen_rect.width() - 28.0).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                // Target Selector
+                                egui::ComboBox::from_id_salt("sel_target")
+                                    .selected_text(sel_name)
+                                    .width(if is_mobile { 122.0 } else { 165.0 })
+                                    .show_ui(ui, |ui| {
+                                        for i in 0..self.bodies.len() {
+                                            let lbl = if self.vi_lang { self.bodies[i].name_vi } else { self.bodies[i].name_en };
+                                            if ui.selectable_label(self.selected_idx == i, lbl).clicked() {
+                                                if self.measure_mode {
+                                                    if self.measure_a.is_none() || self.measure_b.is_some() {
+                                                        self.measure_a = Some(i); self.measure_b = None;
+                                                    } else {
+                                                        self.measure_b = Some(i);
+                                                    }
+                                                } else {
+                                                    self.fly_to(i);
+                                                }
+                                            }
+                                        }
+                                    });
+
+                                // Speed Selector
+                                let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
+                                egui::ComboBox::from_id_salt("sel_speed")
+                                    .selected_text(sp_lbl)
+                                    .width(92.0)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
+                                            let t = if self.vi_lang { *vi } else { *en };
+                                            if ui.selectable_label(self.speed_idx == idx, t).clicked() {
+                                                self.speed_idx = idx;
+                                            }
+                                        }
+                                    });
+
+                                if ui.button(if self.vi_lang { "Ngân Hà" } else { "Milky Way" }).clicked() { self.fly_to(0); }
+                                if ui.button(if self.vi_lang { "Hệ MT" } else { "Solar Sys" }).clicked() { self.fly_to(1); }
+                                if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
+                                    self.show_orbits = !self.show_orbits;
+                                }
+                                if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
+                                    self.measure_mode = !self.measure_mode;
+                                    if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
+                                }
+                                if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
+                                    self.full_bright = !self.full_bright;
+                                }
+                                if ui.selectable_label(self.show_wiki, "Wiki").clicked() {
+                                    self.show_wiki = !self.show_wiki;
+                                }
+                                if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
+                                    self.vi_lang = !self.vi_lang;
+                                }
+                            });
+                        });
+                    });
+            });
+
+        ctx.request_repaint();
+    }
+}

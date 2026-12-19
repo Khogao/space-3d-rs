@@ -1,0 +1,331 @@
+use bytemuck::{Pod, Zeroable};
+use eframe::egui_wgpu;
+use glam::{DVec3, Mat4, Vec3};
+use wgpu::util::DeviceExt;
+
+use crate::galaxy::StarVertex;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Uniforms {
+    pub view_proj: [[f32; 4]; 4],
+    pub cam_right: [f32; 4],
+    pub cam_up: [f32; 4],
+    pub cam_pos_gal: [f32; 4],
+    pub sun_rel: [f32; 4],
+    pub params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct BodyInstance {
+    pub rel_pos: [f32; 3],
+    pub radius: f32,
+    pub color: [f32; 3],
+    pub style_id: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct LineVertex {
+    pub rel_pos: [f32; 3],
+    pub color: [f32; 4],
+}
+
+pub struct CosmicGpuResources {
+    pub uniform_buf: wgpu::Buffer,
+    pub bind_group: wgpu::BindGroup,
+    pub star_pipeline: wgpu::RenderPipeline,
+    pub star_buf: wgpu::Buffer,
+    pub star_count: u32,
+    pub body_pipeline: wgpu::RenderPipeline,
+    pub body_buf: wgpu::Buffer,
+    pub body_capacity: usize,
+    pub line_pipeline: wgpu::RenderPipeline,
+    pub line_buf: wgpu::Buffer,
+    pub line_capacity: usize,
+}
+
+impl CosmicGpuResources {
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, stars: &[StarVertex]) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("space_3d_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders.wgsl").into()),
+        });
+
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cosmic_uniforms"),
+            size: std::mem::size_of::<Uniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cosmic_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cosmic_bg"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buf.as_entire_binding(),
+            }],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cosmic_layout"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+
+        // 1. Additive Blending GPU Spectral Star Pipeline
+        let star_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("star_pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_star"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<StarVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32,
+                        3 => Float32
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_star"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // 2. Analytic Raycast Planet / Sun / Sgr A* Pipeline (alpha-blended, depth-sorted back-to-front on CPU!)
+        let body_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("body_pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_body"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<BodyInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32,
+                        2 => Float32x3,
+                        3 => Float32
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_body"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // 3. 3D Orbit Lines & Distance Ruler Pipeline
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("line_pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_line"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LineVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x4
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_line"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let star_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("milky_way_stars"),
+            contents: bytemuck::cast_slice(stars),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let body_capacity = 256;
+        let body_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("body_instances"),
+            size: (body_capacity * std::mem::size_of::<BodyInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let line_capacity = 8192;
+        let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("orbit_lines"),
+            size: (line_capacity * std::mem::size_of::<LineVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Self {
+            uniform_buf,
+            bind_group,
+            star_pipeline,
+            star_buf,
+            star_count: stars.len() as u32,
+            body_pipeline,
+            body_buf,
+            body_capacity,
+            line_pipeline,
+            line_buf,
+            line_capacity,
+        }
+    }
+}
+
+pub struct CosmicPaintCallback {
+    pub uniforms: Uniforms,
+    pub bodies: Vec<BodyInstance>,
+    pub lines: Vec<LineVertex>,
+    pub draw_stars: bool,
+}
+
+impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        _egui_encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(gpu) = resources.get::<CosmicGpuResources>() {
+            queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+            let bc = self.bodies.len().min(gpu.body_capacity);
+            if bc > 0 {
+                queue.write_buffer(&gpu.body_buf, 0, bytemuck::cast_slice(&self.bodies[..bc]));
+            }
+            let lc = self.lines.len().min(gpu.line_capacity);
+            if lc > 0 {
+                queue.write_buffer(&gpu.line_buf, 0, bytemuck::cast_slice(&self.lines[..lc]));
+            }
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(gpu) = resources.get::<CosmicGpuResources>() {
+            if self.draw_stars && gpu.star_count > 0 {
+                render_pass.set_pipeline(&gpu.star_pipeline);
+                render_pass.set_bind_group(0, &gpu.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, gpu.star_buf.slice(..));
+                render_pass.draw(0..6, 0..gpu.star_count);
+            }
+            let lc = self.lines.len().min(gpu.line_capacity) as u32;
+            if lc >= 2 {
+                render_pass.set_pipeline(&gpu.line_pipeline);
+                render_pass.set_bind_group(0, &gpu.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, gpu.line_buf.slice(..));
+                render_pass.draw(0..lc, 0..1);
+            }
+            let bc = self.bodies.len().min(gpu.body_capacity) as u32;
+            if bc > 0 {
+                render_pass.set_pipeline(&gpu.body_pipeline);
+                render_pass.set_bind_group(0, &gpu.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, gpu.body_buf.slice(..));
+                render_pass.draw(0..6, 0..bc);
+            }
+        }
+    }
+}
+
+/// Build floating-origin camera view-projection matrix (camera sits at origin (0,0,0) in f32!)
+pub fn build_camera_matrices(
+    target_ly: DVec3,
+    yaw: f64,
+    pitch: f64,
+    dist_ly: f64,
+    aspect: f32,
+) -> (DVec3, Mat4, Vec3, Vec3) {
+    let cp = pitch.cos();
+    let dir = DVec3::new(cp * yaw.cos(), pitch.sin(), cp * yaw.sin());
+    let cam_pos = target_ly + dir * dist_ly;
+
+    // Camera-relative view matrix: camera is at (0,0,0), looking at -dir!
+    let forward = (-dir).as_vec3().normalize();
+    let world_up = Vec3::Y;
+    let right = forward.cross(world_up).normalize_or_zero();
+    let up = right.cross(forward).normalize_or_zero();
+
+    let view = Mat4::look_to_rh(Vec3::ZERO, forward, up);
+    // Adaptive dynamic near/far clip plane across 10 orders of magnitude (ISS -> Milky Way!)
+    let near = (dist_ly * 0.002).clamp(1e-7, 100.0) as f32;
+    let far = (dist_ly * 80.0).max(350_000.0) as f32;
+    let proj = Mat4::perspective_rh(48.0f32.to_radians(), aspect.max(0.2), near, far);
+    (cam_pos, proj * view, right, up)
+}

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Space 3D RS // Unified f64 Milky Way &amp; Solar System (Rust wgpu)</title>
+  
+<script type="module">
+import init, * as bindings from './space-3d-rs-2a13937041a27258.js';
+
+const wasm = await init({ module_or_path: './space-3d-rs-dd3d1eef6e1041fc_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #040507;
+      touch-action: none; -webkit-user-select: none; user-select: none;
+    }
+    canvas {
+      position: fixed; inset: 0; width: 100% !important; height: 100% !important;
+      display: block; touch-action: none;
+    }
+    #loading {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 10px;
+      background: #040507; color: #d4a853;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+      z-index: 99;
+    }
+  </style>
+<link rel="modulepreload" href="./space-3d-rs-2a13937041a27258.js" crossorigin="anonymous" integrity="sha384-kr3E3VldgtauwnoShpht7t/KgbSoVfsfBCJWIaBaTbUqUcBCoAyXzRxh2at7hMlP"><link rel="preload" href="./space-3d-rs-dd3d1eef6e1041fc_bg.wasm" crossorigin="anonymous" integrity="sha384-aR/sEYdKmd0BXbjIgq9pjAXQHwjz8gMb6j2HQk0O2ENrCQy4qGF/rk6cKYbpL5ik" as="fetch" type="application/wasm"></head>
+<body>
+  <div id="loading">
+    <div>SPACE 3D RS // RUST + WGPU</div>
+    <div style="color:#8c96a8;font-size:11px;">Loading f64 Unified Universe Engine (WASM)...</div>
+  </div>
+  <canvas id="the_canvas_id"></canvas>
+</body>
+</html>
