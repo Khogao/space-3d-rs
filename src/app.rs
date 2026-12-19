@@ -1,13 +1,13 @@
 use eframe::egui;
 use eframe::egui_wgpu;
 use glam::DVec3;
-use web_time::Instant;
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::astro::{
     build_universe_bodies, compute_all_positions, kepler_offset_ly, solar_gal_pos, BodyDef,
-    BodyKind, J2000_UNIX_SEC, SOLAR_GAL_R_LY,
+    BodyKind, J2000_UNIX_SEC, SOLAR_GAL_R_LY, SS_UNIT_LY,
 };
-use crate::galaxy::generate_milky_way;
+use crate::galaxy::{generate_milky_way, generate_solar_belts};
 use crate::renderer::{
     build_camera_matrices, BodyInstance, CosmicGpuResources, CosmicPaintCallback, LineVertex,
     Uniforms,
@@ -26,6 +26,137 @@ const SPEEDS: &[(f64, &str, &str)] = &[
     (0.0, "Tạm dừng", "Paused"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisualMode {
+    Normal,
+    LightWave,
+    Habitable,
+}
+
+impl VisualMode {
+    fn label(self, vi: bool) -> &'static str {
+        match (self, vi) {
+            (VisualMode::Normal, true) => "Chuẩn J2000",
+            (VisualMode::Normal, false) => "Planar J2000",
+            (VisualMode::LightWave, true) => "Sóng Ánh Sáng",
+            (VisualMode::LightWave, false) => "Light Wave (c)",
+            (VisualMode::Habitable, true) => "Vùng Sự Sống",
+            (VisualMode::Habitable, false) => "Habitable Zone",
+        }
+    }
+    fn next(self) -> Self {
+        match self {
+            VisualMode::Normal => VisualMode::LightWave,
+            VisualMode::LightWave => VisualMode::Habitable,
+            VisualMode::Habitable => VisualMode::Normal,
+        }
+    }
+}
+
+// Historical Time Machine presets: (unix_sec, target_id, label_vi, label_en, desc_vi, desc_en)
+const EPOCHS: &[(f64, &str, &str, &str, &str, &str)] = &[
+    (0.0, "", "Hiện tại (Live)", "Live Now", "", ""),
+    (-14_182_980.0, "moon", "1969: Apollo 11", "1969: Apollo 11",
+     "20/07/1969 — Neil Armstrong & Buzz Aldrin đặt bước chân đầu tiên lên Mặt Trăng.",
+     "Jul 20, 1969 — Apollo 11 touches down on the Sea of Tranquility."),
+    (240_935_340.0, "sun", "1977: Phóng Voyager", "1977: Voyager Launch",
+     "20/08/1977 — Đại Hội Tụ 176 năm của 4 hành tinh khí khổng lồ (Voyager 1 & 2 khởi hành).",
+     "Aug 20, 1977 — Rare 176-year Grand Tour alignment launches Voyager 1 & 2."),
+    (508_334_400.0, "halley", "1986: Halley cận nhật", "1986: Halley Perihelion",
+     "09/02/1986 — Sao chổi Halley lao sát Mặt Trời, tàu Giotto chụp lõi tối đầu tiên.",
+     "Feb 9, 1986 — Halley's Comet reaches perihelion; ESA's Giotto images its dark nucleus."),
+    (634_996_800.0, "voyager1", "1990: Pale Blue Dot", "1990: Pale Blue Dot",
+     "14/02/1990 — Voyager 1 quay camera từ cách 6 tỷ km chụp Trái Đất như một chấm xanh nhỏ bé.",
+     "Feb 14, 1990 — Voyager 1 turns back from 6 billion km to capture the Pale Blue Dot."),
+    (1_436_874_540.0, "pluto", "2015: Bay ngang Pluto", "2015: Pluto Flyby",
+     "14/07/2015 — New Horizons hé lộ đồng bằng băng hình trái tim Tombaugh Regio.",
+     "Jul 14, 2015 — New Horizons reveals Pluto's heart-shaped nitrogen glacier."),
+    (1_608_574_800.0, "jupiter", "2020: Đại Giao Hội", "2020: Great Conjunction",
+     "21/12/2020 — Sao Mộc và Sao Thổ tiến gần nhau nhất trên bầu trời sau gần 400 năm.",
+     "Dec 21, 2020 — Jupiter and Saturn align within 0.1° for the first time since 1623."),
+    (2_889_792_000.0, "halley", "2061: Halley trở lại", "2061: Halley Returns",
+     "28/07/2061 — Sao chổi Halley quay lại cận nhật sau chu kỳ 75,3 năm.",
+     "Jul 28, 2061 — Halley's Comet returns to the inner Solar System."),
+    (-1.2623e14, "sgr-a", "-4M năm: Bong bóng Fermi", "-4M yr: Fermi Bubbles",
+     "4 triệu năm trước — Lõi Sgr A* bùng phát năng lượng thổi cặp Bong bóng tia Gamma 50.000 ly.",
+     "4 million years ago — Sgr A* erupts, blowing 50,000-ly gamma-ray Fermi Bubbles."),
+];
+
+const LIGHT_STOPS: &[(f64, f64, &str, &str)] = &[
+    (0.0, 3.6, "Mặt Trời", "Sun"),
+    (3.22, 7.5, "Sao Thủy", "Mercury"),
+    (6.00, 11.0, "Sao Kim", "Venus"),
+    (8.32, 15.5, "Trái Đất", "Earth"),
+    (12.67, 20.5, "Sao Hỏa", "Mars"),
+    (43.25, 31.5, "Sao Mộc", "Jupiter"),
+    (79.68, 43.0, "Sao Thổ", "Saturn"),
+    (159.7, 54.0, "Sao Thiên Vương", "Uranus"),
+    (250.3, 64.0, "Sao Hải Vương", "Neptune"),
+    (328.5, 74.0, "Sao Diêm Vương", "Pluto"),
+];
+
+fn now_unix_sec() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(1_797_718_800.0)
+}
+
+/// Howard Hinnant's civil Gregorian date from Unix timestamp (zero external crates!)
+fn format_calendar(unix_sec: f64, vi: bool) -> String {
+    let sim_year = 2000.0 + (unix_sec - J2000_UNIX_SEC) / (365.25 * 86400.0);
+    if sim_year.abs() > 9999.0 {
+        let diff_myr = (sim_year - 2026.0) / 1e6;
+        return if vi {
+            format!("{:+.2} triệu năm", diff_myr)
+        } else {
+            format!("{:+.2} Myr", diff_myr)
+        };
+    }
+    let total_days = (unix_sec / 86400.0).floor() as i64;
+    let rem_sec = (unix_sec - (total_days as f64) * 86400.0).clamp(0.0, 86399.0) as u32;
+    let hh = rem_sec / 3600;
+    let mm = (rem_sec % 3600) / 60;
+    let ss = rem_sec % 60;
+
+    let z = total_days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{:02}/{:02}/{:04} {:02}:{:02}:{:02}", d, m, year, hh, mm, ss)
+}
+
+fn body_gravity_and_day(id: &str) -> Option<(f64, &'static str, &'static str)> {
+    Some(match id {
+        "sun" => (27.9, "25,4 ngày", "25.4 days"),
+        "mercury" => (0.38, "58,6 ngày", "58.6 days"),
+        "venus" => (0.90, "243 ngày (ngược)", "243 d (retro)"),
+        "earth" => (1.00, "23 giờ 56 phút", "23h 56m"),
+        "moon" => (0.165, "27,3 ngày", "27.3 days"),
+        "mars" => (0.38, "24 giờ 37 phút", "24h 37m"),
+        "ceres" => (0.029, "9 giờ 4 phút", "9h 04m"),
+        "jupiter" => (2.53, "9 giờ 55 phút", "9h 55m"),
+        "io" => (0.183, "1,77 ngày", "1.77 days"),
+        "europa" => (0.134, "3,55 ngày", "3.55 days"),
+        "ganymede" => (0.146, "7,15 ngày", "7.15 days"),
+        "saturn" => (1.065, "10 giờ 39 phút", "10h 39m"),
+        "enceladus" => (0.011, "1,37 ngày", "1.37 days"),
+        "titan" => (0.138, "15,9 ngày", "15.9 days"),
+        "uranus" => (0.886, "17 giờ 14 phút", "17h 14m"),
+        "neptune" => (1.14, "16 giờ 6 phút", "16h 06m"),
+        "triton" => (0.079, "5,88 ngày (ngược)", "5.88 d (retro)"),
+        "pluto" => (0.063, "6,39 ngày", "6.39 days"),
+        "eris" => (0.084, "25,9 giờ", "25.9 hr"),
+        _ => return None,
+    })
+}
+
 pub struct Space3DApp {
     bodies: Vec<BodyDef>,
     selected_idx: usize,
@@ -37,47 +168,56 @@ pub struct Space3DApp {
     desired_dist_ly: f64,
     // Simulation Clock
     sim_unix_sec: f64,
+    is_live_now: bool,
     speed_idx: usize,
     prev_speed_idx: usize,
+    epoch_idx: usize,
     last_frame: Instant,
     start_time: Instant,
     fps: f32,
     // Modes & UI
+    visual_mode: VisualMode,
+    light_elapsed_min: f64,
     vi_lang: bool,
     show_orbits: bool,
     full_bright: bool,
+    cinema_mode: bool,
     measure_mode: bool,
     measure_a: Option<usize>,
     measure_b: Option<usize>,
     mobile_hud_expanded: bool,
     show_mobile_more: bool,
     show_wiki: bool,
-    wiki_tab: u8, // 0=Article Info, 1=80+ POI Index
+    wiki_tab: u8, // 0=Info, 1=349 POI Index
     wiki_query: String,
     wiki_cat: u8, // 0=All, 1=Solar System, 2=Spacecraft, 3=Milky Way
+    show_legend: bool,
+    show_shortcuts_modal: bool,
+    toast: Option<(String, String, Instant)>,
     star_count: usize,
 }
 
 impl Space3DApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Native Metal M1 Pro easily handles 1.2M instanced stars at 120 FPS; WASM/iPhone uses 220K!
         #[cfg(target_arch = "wasm32")]
         let star_count = 220_000;
         #[cfg(not(target_arch = "wasm32"))]
         let star_count = 1_200_000;
 
         let stars = generate_milky_way(star_count);
+        let belts = generate_solar_belts();
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
             let gpu = CosmicGpuResources::new(
                 &render_state.device,
                 &render_state.queue,
                 render_state.target_format,
                 &stars,
+                &belts,
             );
             render_state.renderer.write().callback_resources.insert(gpu);
         }
 
-        // Embed full-Vietnamese Be Vietnam Pro TTF directly inside Native & WASM binaries (zero □ tofu boxes on iPhone/macOS!)
+        // Embed full-Vietnamese Be Vietnam Pro TTF directly inside Native & WASM binaries
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
             "be_vietnam_pro".to_owned(),
@@ -93,49 +233,58 @@ impl Space3DApp {
         }
         cc.egui_ctx.set_fonts(fonts);
 
-        // Crisp high-contrast observatory theme (brighter widgets & borders for outdoor iPhone OLED readability)
+        // Exact HTML Obsidian-Glass Observatory Palette (#040507, rgba(10,12,16,0.90), #eceff4, #d4a853)
         let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(16, 20, 28, 236);
-        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(16, 20, 28, 232);
-        visuals.override_text_color = Some(egui::Color32::from_rgb(238, 242, 248));
-        visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgba_unmultiplied(22, 27, 38, 230);
-        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 58));
-        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(30, 37, 52, 235);
-        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgba_unmultiplied(30, 37, 52, 235);
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 72));
-        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(236, 242, 250));
-        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(46, 56, 78, 245);
-        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgba_unmultiplied(46, 56, 78, 245);
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(228, 184, 96));
-        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(64, 52, 28, 245);
-        visuals.widgets.active.bg_fill = egui::Color32::from_rgba_unmultiplied(64, 52, 28, 245);
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(236, 192, 102));
-        visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(212, 168, 83, 64);
-        visuals.selection.stroke = egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(236, 192, 102));
+        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 232);
+        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 228);
+        visuals.override_text_color = Some(egui::Color32::from_rgb(236, 239, 244));
+        visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgba_unmultiplied(14, 17, 23, 230);
+        visuals.widgets.noninteractive.bg_stroke =
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(22, 26, 36, 220);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgba_unmultiplied(22, 26, 36, 220);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42));
+        visuals.widgets.inactive.fg_stroke =
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(236, 239, 244));
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(36, 42, 56, 240);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgba_unmultiplied(36, 42, 56, 240);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(212, 168, 83));
+        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(54, 44, 22, 240);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgba_unmultiplied(54, 44, 22, 240);
+        visuals.widgets.active.bg_stroke =
+            egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(212, 168, 83));
+        visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(212, 168, 83, 56);
+        visuals.selection.stroke = egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(212, 168, 83));
         cc.egui_ctx.set_visuals(visuals);
 
         let bodies = build_universe_bodies();
-        // Start at Dec 2026 Unix time
-        let now_unix = 1_797_718_800.0;
+        let now_unix = now_unix_sec();
         let (sun_pos, _) = solar_gal_pos((now_unix - J2000_UNIX_SEC) / 86400.0);
 
         Self {
             bodies,
-            selected_idx: 1, // Sun (Solar System overview — scroll out to seamlessly see the entire Milky Way!)
+            selected_idx: 1, // Sun (Solar System Overview)
             cam_target_ly: sun_pos,
             cam_yaw: 0.72,
             cam_pitch: 0.56,
-            cam_dist_ly: 0.0095, // Shows full Solar System; zoom in to ISS (0.00018) or out to Milky Way (95,000)!
+            cam_dist_ly: 0.0095,
             desired_dist_ly: 0.0095,
             sim_unix_sec: now_unix,
+            is_live_now: true,
             speed_idx: 0,
             prev_speed_idx: 0,
+            epoch_idx: 0,
             last_frame: Instant::now(),
             start_time: Instant::now(),
             fps: 60.0,
+            visual_mode: VisualMode::Normal,
+            light_elapsed_min: 0.0,
             vi_lang: true,
             show_orbits: true,
             full_bright: false,
+            cinema_mode: false,
             measure_mode: false,
             measure_a: None,
             measure_b: None,
@@ -145,20 +294,48 @@ impl Space3DApp {
             wiki_tab: 0,
             wiki_query: String::new(),
             wiki_cat: 0,
+            show_legend: false,
+            show_shortcuts_modal: false,
+            toast: None,
             star_count,
         }
     }
 
+    fn show_toast(&mut self, key: &str, msg: &str) {
+        self.toast = Some((key.to_owned(), msg.to_owned(), Instant::now()));
+    }
+
     fn fly_to(&mut self, idx: usize) {
+        if idx >= self.bodies.len() {
+            return;
+        }
         self.selected_idx = idx;
         let b = &self.bodies[idx];
         self.desired_dist_ly = match b.id {
-            "sgr-a" => 78_000.0, // Full Milky Way overview!
-            "sun" => 0.0095,     // Full Solar System overview!
-            "iss" | "jwst" | "moon" => b.vis_radius_ly * 7.5,
-            _ if b.kind == BodyKind::Landmark => (b.vis_radius_ly * 18.0).max(2500.0),
+            "sgr-a" => 78_000.0,
+            "sun" => 0.0095,
+            "iss" | "jwst" | "moon" | "hubble" | "tiangong" => b.vis_radius_ly * 7.5,
+            _ if b.kind == BodyKind::Landmark => (b.vis_radius_ly * 14.0).max(1800.0),
             _ => (b.vis_radius_ly * 5.2).max(0.00025),
         };
+    }
+
+    fn apply_epoch(&mut self, idx: usize) {
+        self.epoch_idx = idx;
+        if idx == 0 {
+            self.sim_unix_sec = now_unix_sec();
+            self.is_live_now = true;
+            self.speed_idx = 0;
+            self.show_toast("R", if self.vi_lang { "Về Hiện tại (1× Live)" } else { "Reset to 1× Live" });
+            return;
+        }
+        let (unix, tid, l_vi, l_en, _, _) = EPOCHS[idx];
+        self.sim_unix_sec = unix;
+        self.is_live_now = false;
+        if let Some(pos) = self.bodies.iter().position(|b| b.id == tid) {
+            self.fly_to(pos);
+        }
+        self.show_toast("T", if self.vi_lang { l_vi } else { l_en });
     }
 
     fn format_distance(&self, ly: f64) -> String {
@@ -175,6 +352,29 @@ impl Space3DApp {
     }
 }
 
+fn push_circle_lines(
+    lines: &mut Vec<LineVertex>,
+    center: DVec3,
+    cam_pos: DVec3,
+    radius: f64,
+    y_offset: f64,
+    segs: usize,
+    color: [f32; 4],
+) {
+    for s in 0..segs {
+        let a0 = (s as f64 / segs as f64) * std::f64::consts::TAU;
+        let a1 = ((s + 1) as f64 / segs as f64) * std::f64::consts::TAU;
+        let p0 = (center + DVec3::new(a0.cos() * radius, y_offset, a0.sin() * radius) - cam_pos)
+            .as_vec3()
+            .to_array();
+        let p1 = (center + DVec3::new(a1.cos() * radius, y_offset, a1.sin() * radius) - cam_pos)
+            .as_vec3()
+            .to_array();
+        lines.push(LineVertex { rel_pos: p0, color });
+        lines.push(LineVertex { rel_pos: p1, color });
+    }
+}
+
 impl eframe::App for Space3DApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
@@ -183,55 +383,125 @@ impl eframe::App for Space3DApp {
         if dt > 0.0 {
             self.fps = self.fps * 0.9 + (1.0 / dt as f32) * 0.1;
         }
+        let elapsed_s = now.duration_since(self.start_time).as_secs_f32();
 
         // Advance simulation clock
         let time_scale = SPEEDS[self.speed_idx].0;
-        self.sim_unix_sec += dt * time_scale;
+        if self.is_live_now && self.speed_idx == 0 {
+            self.sim_unix_sec = now_unix_sec();
+        } else {
+            self.sim_unix_sec += dt * time_scale;
+        }
         let days_since_j2000 = (self.sim_unix_sec - J2000_UNIX_SEC) / 86400.0;
         let sim_year = 2000.0 + days_since_j2000 / 365.25;
 
-        // Keyboard shortcuts (Space, [, ], 0-9, O, B, D, L, Esc)
-        ctx.input(|inp| {
-            if inp.key_pressed(egui::Key::Space) {
-                if self.speed_idx == SPEEDS.len() - 1 {
-                    self.speed_idx = self.prev_speed_idx;
-                } else {
-                    self.prev_speed_idx = self.speed_idx;
-                    self.speed_idx = SPEEDS.len() - 1;
+        // Keyboard shortcuts (ignored while typing inside Wiki search box)
+        let typing = ctx.wants_keyboard_input();
+        if !typing {
+            let mut toast_req: Option<(&'static str, &'static str)> = None;
+            ctx.input(|inp| {
+                if inp.key_pressed(egui::Key::Space) {
+                    if self.speed_idx == SPEEDS.len() - 1 {
+                        self.speed_idx = self.prev_speed_idx;
+                        toast_req = Some(("Space", if self.vi_lang { "Tiếp tục" } else { "Resume" }));
+                    } else {
+                        self.prev_speed_idx = self.speed_idx;
+                        self.speed_idx = SPEEDS.len() - 1;
+                        toast_req = Some(("Space", if self.vi_lang { "Tạm dừng" } else { "Paused" }));
+                    }
                 }
+                if inp.key_pressed(egui::Key::OpenBracket) || inp.key_pressed(egui::Key::Comma) {
+                    self.speed_idx = self.speed_idx.saturating_sub(1);
+                    toast_req = Some(("[", if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 }));
+                }
+                if inp.key_pressed(egui::Key::CloseBracket) || inp.key_pressed(egui::Key::Period) {
+                    self.speed_idx = (self.speed_idx + 1).min(SPEEDS.len() - 2);
+                    toast_req = Some(("]", if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 }));
+                }
+                if inp.key_pressed(egui::Key::R) {
+                    self.epoch_idx = 0;
+                    self.sim_unix_sec = now_unix_sec();
+                    self.is_live_now = true;
+                    self.speed_idx = 0;
+                    toast_req = Some(("R", if self.vi_lang { "Thời gian thực 1×" } else { "1× Realtime" }));
+                }
+                if inp.key_pressed(egui::Key::M) {
+                    self.visual_mode = self.visual_mode.next();
+                    toast_req = Some(("M", self.visual_mode.label(self.vi_lang)));
+                }
+                if inp.key_pressed(egui::Key::T) {
+                    let next_ep = (self.epoch_idx + 1) % EPOCHS.len();
+                    self.apply_epoch(next_ep);
+                }
+                if inp.key_pressed(egui::Key::O) {
+                    self.show_orbits = !self.show_orbits;
+                    toast_req = Some(("O", if self.vi_lang { "Bật/Tắt Quỹ đạo" } else { "Toggle Orbits" }));
+                }
+                if inp.key_pressed(egui::Key::B) {
+                    self.full_bright = !self.full_bright;
+                    toast_req = Some(("B", if self.vi_lang { "Chế độ Sáng bừng" } else { "Full-Bright Mode" }));
+                }
+                if inp.key_pressed(egui::Key::H) {
+                    self.cinema_mode = !self.cinema_mode;
+                    toast_req = Some(("H", if self.vi_lang { "Toàn màn hình (Cinema)" } else { "Cinema Mode" }));
+                }
+                if inp.key_pressed(egui::Key::K) {
+                    self.show_legend = !self.show_legend;
+                }
+                if inp.key_pressed(egui::Key::Questionmark) || inp.key_pressed(egui::Key::F1) {
+                    self.show_shortcuts_modal = !self.show_shortcuts_modal;
+                }
+                if inp.key_pressed(egui::Key::D) {
+                    self.measure_mode = !self.measure_mode;
+                    if !self.measure_mode {
+                        self.measure_a = None;
+                        self.measure_b = None;
+                    }
+                    toast_req = Some(("D", if self.vi_lang { "Đo khoảng cách 3D" } else { "3D Distance Ruler" }));
+                }
+                if inp.key_pressed(egui::Key::L) {
+                    self.vi_lang = !self.vi_lang;
+                }
+                if inp.key_pressed(egui::Key::W) {
+                    self.show_wiki = !self.show_wiki;
+                }
+                if inp.key_pressed(egui::Key::Escape) {
+                    // Exact HTML Esc cascade
+                    if self.show_shortcuts_modal {
+                        self.show_shortcuts_modal = false;
+                    } else if self.cinema_mode {
+                        self.cinema_mode = false;
+                    } else if self.measure_mode {
+                        self.measure_mode = false;
+                        self.measure_a = None;
+                        self.measure_b = None;
+                    } else if self.show_wiki {
+                        self.show_wiki = false;
+                    } else if self.selected_idx != 1 && self.cam_dist_ly < 15.0 {
+                        self.fly_to(1);
+                        toast_req = Some(("Esc", if self.vi_lang { "Toàn cảnh Hệ Mặt Trời" } else { "Solar System Overview" }));
+                    } else {
+                        self.fly_to(0);
+                        toast_req = Some(("Esc", if self.vi_lang { "Toàn cảnh Dải Ngân Hà" } else { "Milky Way Overview" }));
+                    }
+                }
+                if inp.key_pressed(egui::Key::Num0) { self.fly_to(0); }
+                if inp.key_pressed(egui::Key::Num1) { self.fly_to(2); }
+                if inp.key_pressed(egui::Key::Num2) { self.fly_to(3); }
+                if inp.key_pressed(egui::Key::Num3) { self.fly_to(4); }
+                if inp.key_pressed(egui::Key::Num4) { self.fly_to(5); }
+                if inp.key_pressed(egui::Key::Num5) { self.fly_to(6); }
+                if inp.key_pressed(egui::Key::Num6) { self.fly_to(7); }
+                if inp.key_pressed(egui::Key::Num7) { self.fly_to(8); }
+                if inp.key_pressed(egui::Key::Num8) { self.fly_to(9); }
+                if inp.key_pressed(egui::Key::Num9) { self.fly_to(1); }
+            });
+            if let Some((k, m)) = toast_req {
+                self.show_toast(k, m);
             }
-            if inp.key_pressed(egui::Key::OpenBracket) || inp.key_pressed(egui::Key::Comma) {
-                self.speed_idx = self.speed_idx.saturating_sub(1);
-            }
-            if inp.key_pressed(egui::Key::CloseBracket) || inp.key_pressed(egui::Key::Period) {
-                self.speed_idx = (self.speed_idx + 1).min(SPEEDS.len() - 2);
-            }
-            if inp.key_pressed(egui::Key::O) { self.show_orbits = !self.show_orbits; }
-            if inp.key_pressed(egui::Key::B) { self.full_bright = !self.full_bright; }
-            if inp.key_pressed(egui::Key::D) {
-                self.measure_mode = !self.measure_mode;
-                if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
-            }
-            if inp.key_pressed(egui::Key::L) { self.vi_lang = !self.vi_lang; }
-            if inp.key_pressed(egui::Key::W) { self.show_wiki = !self.show_wiki; }
-            if inp.key_pressed(egui::Key::Escape) {
-                if self.measure_mode { self.measure_mode = false; self.measure_a = None; self.measure_b = None; }
-                else if self.show_wiki { self.show_wiki = false; }
-                else { self.fly_to(0); } // Zoom out to full Milky Way!
-            }
-            if inp.key_pressed(egui::Key::Num0) { self.fly_to(0); } // Milky Way Overview
-            if inp.key_pressed(egui::Key::Num1) { self.fly_to(2); } // Mercury
-            if inp.key_pressed(egui::Key::Num2) { self.fly_to(3); } // Venus
-            if inp.key_pressed(egui::Key::Num3) { self.fly_to(4); } // Earth
-            if inp.key_pressed(egui::Key::Num4) { self.fly_to(5); } // Mars
-            if inp.key_pressed(egui::Key::Num5) { self.fly_to(6); } // Jupiter
-            if inp.key_pressed(egui::Key::Num6) { self.fly_to(7); } // Saturn
-            if inp.key_pressed(egui::Key::Num7) { self.fly_to(8); } // Uranus
-            if inp.key_pressed(egui::Key::Num8) { self.fly_to(9); } // Neptune
-            if inp.key_pressed(egui::Key::Num9) { self.fly_to(1); } // Solar System Overview
-        });
+        }
 
-        // Compute exact f64 positions of ALL celestial bodies in unified Milky Way space
+        // Compute exact f64 positions of ALL 349 celestial bodies in unified Milky Way space
         let positions = compute_all_positions(&self.bodies, days_since_j2000);
         let (sun_pos, gal_angle) = solar_gal_pos(days_since_j2000);
 
@@ -246,20 +516,36 @@ impl eframe::App for Space3DApp {
         let screen_rect = ctx.screen_rect();
         let is_mobile = screen_rect.width() < 760.0;
 
-        // Larger touch targets on iPhone / mobile so taps never miss!
+        // Larger touch targets on iPhone 14 Pro Max so taps never miss!
         ctx.style_mut(|s| {
-            s.spacing.interact_size.y = if is_mobile { 36.0 } else { 24.0 };
-            s.spacing.button_padding = if is_mobile { egui::vec2(10.0, 7.0) } else { egui::vec2(7.0, 4.0) };
+            s.spacing.interact_size.y = if is_mobile { 38.0 } else { 26.0 };
+            s.spacing.button_padding = if is_mobile {
+                egui::vec2(10.0, 7.0)
+            } else {
+                egui::vec2(8.0, 4.0)
+            };
         });
 
-        // Full-bleed 3D wgpu Canvas + Touch / Mouse Orbit, Pinch Zoom & Tap-to-Pick 3D Bodies!
+        // High-speed clutter isolation (mirrors HTML solar-system.html!)
+        let high_speed_focus = time_scale >= 86400.0;
+        let sel_parent = self.bodies[self.selected_idx].parent_idx;
+
+        let mut light_status_str: Option<String> = None;
+        if self.visual_mode == VisualMode::LightWave && self.cam_dist_ly < 40.0 {
+            let eff_scale = time_scale.min(3600.0);
+            if eff_scale > 0.0 {
+                self.light_elapsed_min = (self.light_elapsed_min + (dt * eff_scale) / 60.0) % 330.0;
+            }
+        }
+
+        // Full-bleed 3D wgpu Canvas
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(4, 5, 7)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
-                // Orbit 360° drag (ignore 2-finger pinch so pinch only zooms cleanly on iPhone)
+                // Orbit 360° drag (ignore 2-finger pinch on iPhone)
                 let multi_touch_active = ui.input(|i| i.multi_touch().is_some());
                 if resp.dragged() && !multi_touch_active {
                     let delta = resp.drag_delta();
@@ -267,7 +553,7 @@ impl eframe::App for Space3DApp {
                     self.cam_pitch = (self.cam_pitch + (delta.y as f64) * 0.0065).clamp(-1.52, 1.52);
                 }
 
-                // Smooth logarithmic scroll + iPhone 2-finger pinch zoom!
+                // Smooth logarithmic scroll + iPhone 2-finger pinch zoom
                 let (scroll_y, pinch) = ui.input(|i| {
                     let mt_zoom = i.multi_touch().map(|mt| mt.zoom_delta).unwrap_or(1.0);
                     let z = if (mt_zoom - 1.0).abs() > 0.001 { mt_zoom } else { i.zoom_delta() };
@@ -290,53 +576,62 @@ impl eframe::App for Space3DApp {
                     aspect,
                 );
 
-                // Tap / Click 2D-projected 3D body picking (works on both Mouse and iPhone Touch!)
-                if resp.clicked() {
-                    if let Some(tap_pos) = resp.interact_pointer_pos() {
-                        let pick_radius = if is_mobile { 40.0_f32 } else { 28.0_f32 };
-                        let mut best: Option<(usize, f32)> = None;
-                        for (i, b) in self.bodies.iter().enumerate() {
-                            let (pos_ly, exists) = positions[i];
-                            if !exists { continue; }
-                            if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 { continue; }
-                            let rel = (pos_ly - cam_pos).as_vec3();
-                            let clip = view_proj * glam::Vec4::new(rel.x, rel.y, rel.z, 1.0);
-                            if clip.w > 0.0 {
-                                let ndc = clip.truncate() / clip.w;
-                                if ndc.z >= 0.0 && ndc.z <= 1.0 {
-                                    let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
-                                    let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
-                                    let d = tap_pos.distance(egui::pos2(sx, sy));
-                                    if d <= pick_radius && best.map_or(true, |(_, bd)| d < bd) {
-                                        best = Some((i, d));
-                                    }
-                                }
-                            }
-                        }
-                        if let Some((hit_idx, _)) = best {
-                            if self.measure_mode {
-                                if self.measure_a.is_none() || self.measure_b.is_some() {
-                                    self.measure_a = Some(hit_idx);
-                                    self.measure_b = None;
-                                } else {
-                                    self.measure_b = Some(hit_idx);
-                                }
-                            } else {
-                                self.fly_to(hit_idx);
-                            }
-                        }
+                // Build floating-origin f32 body instances (sorted back-to-front)
+                let mut body_insts: Vec<(f64, BodyInstance)> = Vec::with_capacity(self.bodies.len() + 4);
+
+                // Volumetric Galactic Core Warm Glow (style 10) + Fermi Bubbles (style 11) in Milky Way view!
+                if self.cam_dist_ly > 200.0 {
+                    let core_rel = DVec3::ZERO - cam_pos;
+                    body_insts.push((
+                        core_rel.length() + 100.0,
+                        BodyInstance {
+                            rel_pos: core_rel.as_vec3().to_array(),
+                            radius: 13_500.0,
+                            color: [1.0, 0.86, 0.56],
+                            style_id: 10.0,
+                            extra: [-1.0, 0.0, 0.0, 0.0],
+                        },
+                    ));
+                }
+                if self.cam_dist_ly > 2_000.0 && sim_year >= -4_500_000.0 {
+                    for sign in [1.0_f64, -1.0_f64] {
+                        let fpos = DVec3::new(0.0, sign * 11_500.0, 0.0);
+                        let frel = fpos - cam_pos;
+                        body_insts.push((
+                            frel.length() + 50.0,
+                            BodyInstance {
+                                rel_pos: frel.as_vec3().to_array(),
+                                radius: 10_800.0,
+                                color: [0.61, 0.42, 0.66],
+                                style_id: 11.0,
+                                extra: [-1.0, 0.0, 0.0, 0.0],
+                            },
+                        ));
                     }
                 }
 
-                // Build floating-origin f32 body instances with real NASA atlas tile IDs, axial tilts & sidereal spins!
-                let mut body_insts: Vec<(f64, BodyInstance)> = Vec::with_capacity(self.bodies.len());
                 for (i, b) in self.bodies.iter().enumerate() {
                     let (pos_ly, exists) = positions[i];
-                    if !exists { continue; }
+                    if !exists {
+                        continue;
+                    }
+                    if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 {
+                        continue;
+                    }
+                    // High-speed isolation: hide whizzing moons/satellites around focused planet (or parent when focused on moon/craft)
+                    if high_speed_focus {
+                        if b.parent_idx == Some(self.selected_idx) && self.selected_idx != 1 {
+                            continue;
+                        }
+                        if let Some(sp) = sel_parent {
+                            if sp != 1 && (i == sp || (b.parent_idx == Some(sp) && i != self.selected_idx)) {
+                                continue;
+                            }
+                        }
+                    }
+
                     let rel = pos_ly - cam_pos;
                     let dist = rel.length();
-                    // Hide microscopic Solar System planets when zoomed far out at galactic scale (> 15 ly)
-                    if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 { continue; }
                     let style_id = match b.id {
                         "sun" => 1.0,
                         "earth" => 2.0,
@@ -348,7 +643,7 @@ impl eframe::App for Space3DApp {
                             let id = b.id;
                             let nm = b.name_en;
                             if nm.contains("Nebula") || nm.contains("Pillars") || nm.contains("Supernova")
-                                || nm.contains("SNR") || nm.contains("Bubble") || nm.contains("Cassiopeia")
+                                || nm.contains("SNR") || nm.contains("Bubble")
                                 || nm.contains("Starburst") || nm.contains("Arm") || nm.contains("Spur")
                                 || id.contains("neb") || id.contains("snr") || id == "horsehead" || id == "tarantula"
                                 || id == "ic443" || id == "sh2-155" || id == "ngc7023" || id == "m78" || id == "m20"
@@ -360,51 +655,46 @@ impl eframe::App for Space3DApp {
                                 || id == "statue-lib" || id == "ngc6357" || id == "cat-paw" || id == "ngc2818"
                                 || id == "ngc2440" || id == "cas-a" || id == "cas-b" || id == "puppis-a"
                             {
-                                6.0 // Volumetric filament nebula!
+                                6.0
                             } else if nm.contains("Cluster") || nm.contains("Cloud") || nm.contains("Galaxy")
-                                || nm.contains("Messier") || nm.contains("Tucanae") || nm.contains("Centauri")
+                                || nm.contains("Messier") || nm.contains("Tucanae")
                                 || nm.contains("Stream") || nm.contains("Overdensity") || nm.contains("Wanderer")
                                 || nm.contains("Association") || nm.contains("Pleiades") || id == "lmc" || id == "smc"
                                 || id == "omega-cen" || id == "arches" || id == "quintuplet" || id == "westerlund1"
                                 || id == "westerlund2" || id == "trapezium" || id == "m24"
                             {
-                                8.0 // Sparkling star cluster / satellite galaxy!
+                                8.0
                             } else {
-                                7.0 // Photospheric star / supergiant with diffraction spikes!
+                                7.0
                             }
                         }
                         _ => 0.0,
                     };
-                    // Map each celestial body to its real NASA photographic tile in planets_atlas.jpg (0..11)
                     let (tex_id, rot_hours, tilt_deg, atmo_str): (f32, f64, f32, f32) = match b.id {
-                        "sun"     => (0.0,  609.12,   7.25, 0.0),
-                        "mercury" => (1.0, 1407.60,   0.03, 0.0),
-                        "venus"   => (2.0,-5832.50, 177.40, 0.45),
-                        "earth"   => (3.0,   23.9345,-23.44, 0.68),
-                        "moon"    => (6.0,  655.72,   6.68, 0.0),
-                        "mars"    => (7.0,   24.6229, 25.19, 0.32),
-                        "jupiter" => (8.0,    9.9250,  3.13, 0.25),
-                        "saturn"  => (9.0,   10.6560, 26.73, 0.24),
-                        "uranus"  => (10.0, -17.2400, 97.77, 0.38),
-                        "neptune" => (11.0,  16.1100, 28.32, 0.42),
-                        "pluto"   => (6.0, -153.290, 122.50, 0.12),
-                        _         => (-1.0,  24.0,     0.0,  0.0),
+                        "sun" => (0.0, 609.12, 7.25, 0.0),
+                        "mercury" => (1.0, 1407.60, 0.03, 0.0),
+                        "venus" => (2.0, -5832.50, 177.40, 0.45),
+                        "earth" => (3.0, 23.9345, -23.44, 0.68),
+                        "moon" => (6.0, 655.72, 6.68, 0.0),
+                        "mars" => (7.0, 24.6229, 25.19, 0.32),
+                        "jupiter" => (8.0, 9.9250, 3.13, 0.25),
+                        "saturn" => (9.0, 10.6560, 26.73, 0.24),
+                        "uranus" => (10.0, -17.2400, 97.77, 0.38),
+                        "neptune" => (11.0, 16.1100, 28.32, 0.42),
+                        "pluto" => (6.0, -153.290, 122.50, 0.12),
+                        _ => (-1.0, 24.0, 0.0, 0.0),
                     };
                     let spin_rad = if style_id >= 6.0 {
-                        // Deterministic per-POI seed for unique procedural nebula filaments / star clusters / craft angle
                         (i as f32) * 1.618_034
                     } else if b.id == "earth" {
-                        // Exact real-time UTC subsolar longitude alignment!
                         let utc_sec = self.sim_unix_sec.rem_euclid(86400.0);
-                        let utc_hours = utc_sec / 3600.0;
-                        let subsolar_lon = (12.0 - utc_hours) * 15.0_f64.to_radians();
+                        let subsolar_lon = (12.0 - utc_sec / 3600.0) * 15.0_f64.to_radians();
                         let sun_dir = (sun_pos - pos_ly).normalize();
                         let sun_az = (-sun_dir.z).atan2(sun_dir.x);
                         (sun_az - subsolar_lon) as f32
                     } else {
                         ((days_since_j2000 * 24.0 / rot_hours).rem_euclid(1.0) * std::f64::consts::TAU) as f32
                     };
-                    // Ensure Sun remains visible as a crisp gold beacon when zoomed out in Milky Way!
                     let rad = if b.id == "sun" && self.cam_dist_ly > 20.0 {
                         (self.cam_dist_ly * 0.008).min(380.0) as f32
                     } else {
@@ -424,16 +714,16 @@ impl eframe::App for Space3DApp {
                 body_insts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
                 let gpu_bodies: Vec<BodyInstance> = body_insts.into_iter().map(|x| x.1).collect();
 
-                // Build 3D orbit lines (Solar System J2000 ellipses + Milky Way Solar Orbit + Distance Ruler!)
-                let mut lines: Vec<LineVertex> = Vec::with_capacity(2048);
+                // Build 3D orbit lines + Visual Modes (Light Wave c, Habitable Zone) + Distance Ruler
+                let mut lines: Vec<LineVertex> = Vec::with_capacity(4096);
                 if self.show_orbits {
                     if self.cam_dist_ly < 40.0 {
-                        // Planetary J2000 3D ellipses around Sun
+                        // Major planets + selected body J2000 ellipses
                         for (i, b) in self.bodies.iter().enumerate() {
-                            if b.parent_idx == Some(1) && b.period_days > 0.0 {
-                                let is_sel = i == self.selected_idx;
+                            let is_sel = i == self.selected_idx;
+                            if b.parent_idx == Some(1) && b.period_days > 0.0 && (b.kind == BodyKind::Planet || is_sel || matches!(b.id, "pluto" | "halley")) {
                                 let col = if is_sel {
-                                    [0.83, 0.66, 0.33, 0.72]
+                                    [0.83, 0.66, 0.33, 0.78]
                                 } else {
                                     [1.0, 1.0, 1.0, 0.14]
                                 };
@@ -447,18 +737,73 @@ impl eframe::App for Space3DApp {
                                     lines.push(LineVertex { rel_pos: p1, color: col });
                                 }
                             }
+                            // Interstellar escape trajectory rays for the 5 probes!
+                            if matches!(b.id, "voyager1" | "voyager2" | "pioneer10" | "pioneer11" | "newhorizons") && positions[i].1 {
+                                let col = [b.color[0], b.color[1], b.color[2], 0.52];
+                                let p0 = (sun_pos - cam_pos).as_vec3().to_array();
+                                let p1 = (positions[i].0 - cam_pos).as_vec3().to_array();
+                                lines.push(LineVertex { rel_pos: p0, color: col });
+                                lines.push(LineVertex { rel_pos: p1, color: col });
+                            }
                         }
                     } else {
-                        // Solar System's 26,670-ly Galactic Orbit around Sgr A*
-                        let col = [0.83, 0.66, 0.33, 0.35];
-                        let segs = 128;
-                        for s in 0..segs {
-                            let a0 = (s as f64 / segs as f64) * std::f64::consts::TAU;
-                            let a1 = ((s + 1) as f64 / segs as f64) * std::f64::consts::TAU;
-                            let p0 = (DVec3::new(a0.cos() * SOLAR_GAL_R_LY, 65.0, a0.sin() * SOLAR_GAL_R_LY) - cam_pos).as_vec3().to_array();
-                            let p1 = (DVec3::new(a1.cos() * SOLAR_GAL_R_LY, 65.0, a1.sin() * SOLAR_GAL_R_LY) - cam_pos).as_vec3().to_array();
-                            lines.push(LineVertex { rel_pos: p0, color: col });
-                            lines.push(LineVertex { rel_pos: p1, color: col });
+                        push_circle_lines(&mut lines, DVec3::ZERO, cam_pos, SOLAR_GAL_R_LY, 65.0, 128, [0.83, 0.66, 0.33, 0.36]);
+                    }
+                }
+
+                // Visual Mode: Speed of Light Wavefront (c)
+                if self.visual_mode == VisualMode::LightWave && self.cam_dist_ly < 40.0 {
+                    let mut r_vis = 74.0;
+                    let mut next_stop = LIGHT_STOPS[LIGHT_STOPS.len() - 1];
+                    for idx in 0..LIGHT_STOPS.len() - 1 {
+                        let (t0, r0, _, _) = LIGHT_STOPS[idx];
+                        let (t1, r1, _, _) = LIGHT_STOPS[idx + 1];
+                        if self.light_elapsed_min <= t1 {
+                            r_vis = r0 + ((self.light_elapsed_min - t0) / (t1 - t0)) * (r1 - r0);
+                            next_stop = LIGHT_STOPS[idx + 1];
+                            break;
+                        }
+                    }
+                    let r_ly = r_vis * SS_UNIT_LY;
+                    push_circle_lines(&mut lines, sun_pos, cam_pos, r_ly, 0.0, 144, [0.996, 0.941, 0.541, 0.92]);
+                    // Orthogonal vertical meridian rings for 3D light-sphere feel
+                    let segs = 72;
+                    for s in 0..segs {
+                        let a0 = (s as f64 / segs as f64) * std::f64::consts::TAU;
+                        let a1 = ((s + 1) as f64 / segs as f64) * std::f64::consts::TAU;
+                        let c = [0.996, 0.941, 0.541, 0.24];
+                        let p0 = (sun_pos + DVec3::new(a0.cos() * r_ly, a0.sin() * r_ly, 0.0) - cam_pos).as_vec3().to_array();
+                        let p1 = (sun_pos + DVec3::new(a1.cos() * r_ly, a1.sin() * r_ly, 0.0) - cam_pos).as_vec3().to_array();
+                        lines.push(LineVertex { rel_pos: p0, color: c });
+                        lines.push(LineVertex { rel_pos: p1, color: c });
+                    }
+                    let hrs = (self.light_elapsed_min / 60.0).floor() as u32;
+                    let mins = (self.light_elapsed_min % 60.0).floor() as u32;
+                    let secs = ((self.light_elapsed_min * 60.0) % 60.0).floor() as u32;
+                    let rem = (next_stop.0 - self.light_elapsed_min).max(0.0);
+                    let nxt = if self.vi_lang { next_stop.2 } else { next_stop.3 };
+                    light_status_str = Some(format!(
+                        "{}{:02}m {:02}s -> {} (-{:.1}m)",
+                        if hrs > 0 { format!("{}h ", hrs) } else { String::new() },
+                        mins, secs, nxt, rem
+                    ));
+                }
+
+                // Visual Mode: Habitable Zone & Frost Line (SS) / Galactic Habitable Zone (MW)
+                if self.visual_mode == VisualMode::Habitable {
+                    if self.cam_dist_ly < 40.0 {
+                        for k in 0..=8 {
+                            let r = (14.0 + (k as f64) * 0.6) * SS_UNIT_LY;
+                            let a = if k == 0 || k == 8 { 0.65 } else { 0.26 };
+                            push_circle_lines(&mut lines, sun_pos, cam_pos, r, -0.12 * SS_UNIT_LY, 112, [0.204, 0.827, 0.600, a]);
+                        }
+                        // Ice-blue Frost Line (25.0 SS units)
+                        push_circle_lines(&mut lines, sun_pos, cam_pos, 25.0 * SS_UNIT_LY, -0.08 * SS_UNIT_LY, 128, [0.576, 0.773, 0.992, 0.75]);
+                    } else {
+                        for k in 0..=6 {
+                            let r = 23_000.0 + (k as f64) * 1_166.0;
+                            let a = if k == 0 || k == 6 { 0.58 } else { 0.24 };
+                            push_circle_lines(&mut lines, DVec3::ZERO, cam_pos, r, 65.0, 128, [0.204, 0.827, 0.600, a]);
                         }
                     }
                 }
@@ -476,10 +821,15 @@ impl eframe::App for Space3DApp {
                     cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
                     cam_up: [cam_up.x, cam_up.y, cam_up.z, 0.0],
                     cam_pos_gal: [cam_pos.x as f32, cam_pos.y as f32, cam_pos.z as f32, 0.0],
-                    sun_rel: [(sun_pos.x - cam_pos.x) as f32, (sun_pos.y - cam_pos.y) as f32, (sun_pos.z - cam_pos.z) as f32, 0.0],
+                    sun_rel: [
+                        (sun_pos.x - cam_pos.x) as f32,
+                        (sun_pos.y - cam_pos.y) as f32,
+                        (sun_pos.z - cam_pos.z) as f32,
+                        0.0,
+                    ],
                     params: [
                         gal_angle as f32,
-                        now.duration_since(self.start_time).as_secs_f32(),
+                        elapsed_s,
                         if self.full_bright { 1.0 } else { 0.0 },
                         self.cam_dist_ly as f32,
                     ],
@@ -495,100 +845,217 @@ impl eframe::App for Space3DApp {
                     },
                 ));
 
-                // Crisp 3D Floating Observatory Labels (prioritized, capped for clean iPhone 14 Pro Max & Laptop views, clickable!)
+                // Project visible 3D floating labels + compute unified hover/click hit
                 let painter = ui.painter();
                 let mut placed_lbls: Vec<egui::Rect> = Vec::with_capacity(24);
                 let mut clickable_lbls: Vec<(usize, egui::Rect)> = Vec::with_capacity(24);
-                let max_labels = if is_mobile { 13 } else { 22 };
-                let font_id = egui::FontId::proportional(if is_mobile { 11.0 } else { 11.5 });
                 let in_galactic = self.cam_dist_ly > 15.0;
+                let close_planet_inspect = !in_galactic && self.selected_idx != 1 && self.cam_dist_ly < 0.0012;
+                let fast_ss_overview = !in_galactic && self.selected_idx == 1 && time_scale >= 2_592_000.0;
 
-                // Prioritize: selected target -> Sun/Sgr A*/8 planets -> nearest visible POIs
-                let mut cand: Vec<(u8, f64, usize)> = Vec::with_capacity(64);
-                for (i, b) in self.bodies.iter().enumerate() {
-                    let (pos_ly, exists) = positions[i];
-                    if !exists { continue; }
-                    if in_galactic && b.parent_idx.is_some() { continue; }
-                    if !in_galactic && b.kind == BodyKind::Landmark && i != self.selected_idx { continue; }
-                    let prio = if i == self.selected_idx {
-                        0
-                    } else if b.id == "sun" || b.id == "sgr-a" || b.kind == BodyKind::Planet {
-                        1
-                    } else if matches!(b.id, "moon" | "iss" | "jwst" | "voyager1" | "halley" | "pluto" | "polaris" | "orion-nebula" | "pillars" | "crab-nebula" | "omega-cen" | "lmc" | "betelgeuse" | "sirius") {
-                        2
-                    } else {
-                        3
-                    };
-                    cand.push((prio, pos_ly.distance_squared(cam_pos), i));
-                }
-                cand.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
+                if !self.cinema_mode {
+                    let max_labels = if is_mobile { 13 } else { 22 };
+                    let font_id = egui::FontId::proportional(if is_mobile { 11.0 } else { 11.5 });
+                    let mut cand: Vec<(u8, f64, usize)> = Vec::with_capacity(64);
+                    for (i, b) in self.bodies.iter().enumerate() {
+                        let (pos_ly, exists) = positions[i];
+                        if !exists { continue; }
+                        if in_galactic && b.parent_idx.is_some() { continue; }
+                        if !in_galactic && b.kind == BodyKind::Landmark && i != self.selected_idx { continue; }
+                        let is_escape = matches!(b.id, "voyager1" | "voyager2" | "pioneer10" | "pioneer11" | "newhorizons");
+                        if fast_ss_overview && !is_escape && i != self.selected_idx { continue; }
+                        if close_planet_inspect && i != self.selected_idx && b.kind != BodyKind::Planet && b.parent_idx != Some(self.selected_idx) {
+                            continue;
+                        }
+                        if high_speed_focus && b.parent_idx == Some(self.selected_idx) && self.selected_idx != 1 {
+                            continue;
+                        }
+                        let prio = if i == self.selected_idx {
+                            0
+                        } else if b.id == "sun" || b.id == "sgr-a" || b.kind == BodyKind::Planet || is_escape {
+                            1
+                        } else if matches!(b.id, "moon" | "iss" | "jwst" | "halley" | "pluto" | "polaris" | "orion-nebula" | "pillars" | "crab-nebula" | "omega-cen" | "lmc" | "betelgeuse" | "sirius") {
+                            2
+                        } else {
+                            3
+                        };
+                        cand.push((prio, pos_ly.distance_squared(cam_pos), i));
+                    }
+                    cand.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
 
-                for (_, _, i) in cand {
-                    if placed_lbls.len() >= max_labels { break; }
-                    let b = &self.bodies[i];
-                    let pos_ly = positions[i].0;
-                    let is_sel = i == self.selected_idx;
-                    let rel = (pos_ly - cam_pos).as_vec3();
-                    let clip = view_proj * glam::Vec4::new(rel.x, rel.y, rel.z, 1.0);
-                    if clip.w <= 0.0 { continue; }
-                    let ndc = clip.truncate() / clip.w;
-                    if ndc.z < 0.0 || ndc.z > 1.0 { continue; }
-                    let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
-                    let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
-                    if sx < rect.left() + 12.0 || sx > rect.right() - 84.0 || sy < rect.top() + 58.0 || sy > rect.bottom() - 88.0 {
-                        continue;
-                    }
-                    let txt = if self.vi_lang { b.name_vi } else { b.name_en };
-                    let short_txt = txt.split(" (").next().unwrap_or(txt);
-                    let galley = painter.layout_no_wrap(
-                        short_txt.to_owned(),
-                        font_id.clone(),
-                        if is_sel { egui::Color32::from_rgb(245, 200, 106) } else { egui::Color32::from_rgb(232, 238, 245) },
-                    );
-                    let pos = egui::pos2(sx + 10.0, sy - galley.size().y * 0.5);
-                    let pill = egui::Rect::from_min_size(pos - egui::vec2(5.0, 2.0), galley.size() + egui::vec2(10.0, 4.0));
-                    if !is_sel && placed_lbls.iter().any(|r| r.intersects(pill.expand(3.0))) {
-                        continue;
-                    }
-                    placed_lbls.push(pill);
-                    clickable_lbls.push((i, pill));
-                    painter.rect(
-                        pill,
-                        4.0,
-                        egui::Color32::from_rgba_unmultiplied(16, 20, 28, 224),
-                        egui::Stroke::new(
-                            1.0_f32,
-                            if is_sel {
-                                egui::Color32::from_rgba_unmultiplied(236, 192, 102, 220)
+                    let hover_pt = if !is_mobile && !resp.dragged() { resp.hover_pos() } else { None };
+                    for (_, _, i) in cand {
+                        if placed_lbls.len() >= max_labels { break; }
+                        let b = &self.bodies[i];
+                        let pos_ly = positions[i].0;
+                        let is_sel = i == self.selected_idx;
+                        let rel = (pos_ly - cam_pos).as_vec3();
+                        let clip = view_proj * glam::Vec4::new(rel.x, rel.y, rel.z, 1.0);
+                        if clip.w <= 0.0 { continue; }
+                        let ndc = clip.truncate() / clip.w;
+                        if ndc.z < 0.0 || ndc.z > 1.0 { continue; }
+                        let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
+                        let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
+                        if sx < rect.left() + 12.0 || sx > rect.right() - 84.0 || sy < rect.top() + 58.0 || sy > rect.bottom() - 88.0 {
+                            continue;
+                        }
+                        let base_txt = (if self.vi_lang { b.name_vi } else { b.name_en }).split(" (").next().unwrap_or("");
+                        let display_txt = if matches!(b.id, "voyager1" | "voyager2" | "pioneer10" | "pioneer11" | "newhorizons") {
+                            let (au26, rate) = match b.id {
+                                "voyager1" => (166.0, 3.57),
+                                "voyager2" => (139.0, 3.24),
+                                "pioneer10" => (137.0, 2.51),
+                                "pioneer11" => (116.0, 2.36),
+                                _ => (62.0, 2.90),
+                            };
+                            let live_au = (au26 + (sim_year - 2026.97) * rate).max(1.0);
+                            if live_au >= 6324.0 {
+                                format!("{} · {:.2} ly", base_txt, live_au / 63_241.077)
                             } else {
-                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 92)
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    painter.galley(pos, galley, egui::Color32::WHITE);
+                                format!("{} · {:.1} AU", base_txt, live_au)
+                            }
+                        } else {
+                            base_txt.to_owned()
+                        };
+                        let galley = painter.layout_no_wrap(
+                            display_txt,
+                            font_id.clone(),
+                            if is_sel { egui::Color32::from_rgb(212, 168, 83) } else { egui::Color32::from_rgb(232, 238, 245) },
+                        );
+                        let pos = egui::pos2(sx + 10.0, sy - galley.size().y * 0.5);
+                        let pill = egui::Rect::from_min_size(pos - egui::vec2(5.0, 2.0), galley.size() + egui::vec2(10.0, 4.0));
+                        if !is_sel && placed_lbls.iter().any(|r| r.intersects(pill.expand(3.0))) {
+                            continue;
+                        }
+                        let is_hov = hover_pt.map_or(false, |hp| pill.expand(2.0).contains(hp));
+                        placed_lbls.push(pill);
+                        clickable_lbls.push((i, pill));
+                        painter.rect(
+                            pill,
+                            3.5,
+                            egui::Color32::from_rgba_unmultiplied(10, 12, 16, 224),
+                            egui::Stroke::new(
+                                1.0_f32,
+                                if is_sel || is_hov {
+                                    egui::Color32::from_rgb(212, 168, 83)
+                                } else {
+                                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 58)
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.galley(pos, galley, egui::Color32::WHITE);
+                    }
                 }
 
-                // Single-click directly on any 3D floating label pill selects & flies to that body!
+                // Unified 2D screen-space pick helper (checks label pills first, then 3D body centers)
+                let pick_at = |pt: egui::Pos2, rad: f32| -> Option<usize> {
+                    if let Some((idx, _)) = clickable_lbls.iter().find(|(_, r)| r.expand(4.0).contains(pt)) {
+                        return Some(*idx);
+                    }
+                    let mut best: Option<(usize, f32)> = None;
+                    for (i, b) in self.bodies.iter().enumerate() {
+                        let (pos_ly, exists) = positions[i];
+                        if !exists { continue; }
+                        if in_galactic && b.parent_idx.is_some() { continue; }
+                        if !in_galactic && b.kind == BodyKind::Landmark && i != self.selected_idx { continue; }
+                        let rel = (pos_ly - cam_pos).as_vec3();
+                        let clip = view_proj * glam::Vec4::new(rel.x, rel.y, rel.z, 1.0);
+                        if clip.w > 0.0 {
+                            let ndc = clip.truncate() / clip.w;
+                            if ndc.z >= 0.0 && ndc.z <= 1.0 {
+                                let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
+                                let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
+                                let d = pt.distance(egui::pos2(sx, sy));
+                                if d <= rad && best.map_or(true, |(_, bd)| d < bd) {
+                                    best = Some((i, d));
+                                }
+                            }
+                        }
+                    }
+                    best.map(|x| x.0)
+                };
+
+                // Desktop Hover Tooltip (#hover-tip) & Pointer Cursor
+                let mut hovered_idx: Option<usize> = None;
+                if !is_mobile && !self.cinema_mode && !resp.dragged() {
+                    if let Some(hp) = resp.hover_pos() {
+                        hovered_idx = pick_at(hp, 24.0);
+                        if let Some(hi) = hovered_idx {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            let hb = &self.bodies[hi];
+                            let hname = (if self.vi_lang { hb.name_vi } else { hb.name_en }).split(" (").next().unwrap_or("");
+                            let hdist = if hb.au > 0.0 {
+                                format!(" · {:.2} AU", hb.au)
+                            } else if let Some((_, _, dly)) = hb.gal_lbd {
+                                format!(" · {:.0} ly", dly)
+                            } else {
+                                String::new()
+                            };
+                            let tip_txt = format!("{}{}", hname, hdist);
+                            let g = painter.layout_no_wrap(tip_txt, egui::FontId::proportional(11.5), egui::Color32::from_rgb(236, 239, 244));
+                            let tx = (hp.x + 14.0).min(rect.right() - g.size().x - 20.0);
+                            let ty = (hp.y - 12.0).clamp(rect.top() + 12.0, rect.bottom() - 32.0);
+                            let t_rect = egui::Rect::from_min_size(egui::pos2(tx - 6.0, ty - 3.0), g.size() + egui::vec2(12.0, 6.0));
+                            painter.rect(
+                                t_rect,
+                                4.0,
+                                egui::Color32::from_rgba_unmultiplied(12, 14, 18, 238),
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(212, 168, 83, 180)),
+                                egui::StrokeKind::Inside,
+                            );
+                            painter.galley(egui::pos2(tx, ty), g, egui::Color32::WHITE);
+                        } else {
+                            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                        }
+                    }
+                } else if resp.dragged() && !is_mobile {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+
+                // Single-click / tap body or label picking
                 if resp.clicked() {
                     if let Some(tap_pos) = resp.interact_pointer_pos() {
-                        if let Some((hit_idx, _)) = clickable_lbls.iter().find(|(_, r)| r.expand(4.0).contains(tap_pos)) {
-                            let idx = *hit_idx;
+                        let pick_r = if is_mobile { 40.0_f32 } else { 26.0_f32 };
+                        if let Some(hit_idx) = pick_at(tap_pos, pick_r) {
                             if self.measure_mode {
                                 if self.measure_a.is_none() || self.measure_b.is_some() {
-                                    self.measure_a = Some(idx); self.measure_b = None;
+                                    self.measure_a = Some(hit_idx);
+                                    self.measure_b = None;
                                 } else {
-                                    self.measure_b = Some(idx);
+                                    self.measure_b = Some(hit_idx);
                                 }
                             } else {
-                                self.fly_to(idx);
+                                self.fly_to(hit_idx);
                             }
                         }
                     }
                 }
+
+                // Double-click empty space -> Zoom out cleanly to Overview!
+                if resp.double_clicked() && hovered_idx.is_none() {
+                    if !in_galactic && self.selected_idx != 1 {
+                        self.fly_to(1);
+                    } else if self.selected_idx == 1 {
+                        self.fly_to(0);
+                    }
+                }
             });
 
-        // --- TOP-LEFT OBSERVATORY INSTRUMENT READOUT (clean sentence-case per /frontend-design!) ---
+        // --- CINEMA MODE EXIT PILL ---
+        if self.cinema_mode {
+            egui::Area::new(egui::Id::new("cinema_exit"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -18.0))
+                .show(ctx, |ui| {
+                    if ui.button(if self.vi_lang { "Thoát Cinema Mode (H)" } else { "Exit Cinema Mode (H)" }).clicked() {
+                        self.cinema_mode = false;
+                    }
+                });
+            ctx.request_repaint();
+            return;
+        }
+
+        // --- TOP-LEFT OBSERVATORY TELEMETRY CARD (Obsidian-Glass + Pulsing LIVE Badge + Real Calendar Clock!) ---
         let sel_name: &'static str = if self.vi_lang { self.bodies[self.selected_idx].name_vi } else { self.bodies[self.selected_idx].name_en };
         let sel_summary: &'static str = if self.vi_lang { self.bodies[self.selected_idx].summary_vi } else { self.bodies[self.selected_idx].summary_en };
         let realm_lbl = if self.cam_dist_ly > 20.0 {
@@ -596,19 +1063,53 @@ impl eframe::App for Space3DApp {
         } else {
             if self.vi_lang { "Hệ Mặt Trời" } else { "Solar System" }
         };
+        let cal_str = format_calendar(self.sim_unix_sec, self.vi_lang);
+        let live_ok = self.is_live_now && self.speed_idx == 0;
 
         egui::Area::new(egui::Id::new("hud_top"))
-            .fixed_pos(egui::pos2(10.0, if is_mobile { 14.0 } else { 12.0 }))
+            .fixed_pos(egui::pos2(10.0, if is_mobile { 14.0 } else { 14.0 }))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
-                    .corner_radius(8.0)
+                    .corner_radius(if is_mobile { 12.0 } else { 8.0 })
                     .inner_margin(egui::Margin::symmetric(11, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            // Painted 3x14 Astrolabe Brass indicator bar (zero missing-glyph boxes!)
+                            // Painted 3x15 Astrolabe Brass indicator bar
                             let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 15.0), egui::Sense::hover());
-                            ui.painter().rect_filled(bar_rect, 1.5, egui::Color32::from_rgb(223, 179, 92));
-                            ui.label(egui::RichText::new(sel_name.split(" (").next().unwrap_or(sel_name)).strong().size(14.5).color(egui::Color32::from_rgb(236, 242, 250)));
+                            ui.painter().rect_filled(bar_rect, 1.5, egui::Color32::from_rgb(212, 168, 83));
+                            ui.label(
+                                egui::RichText::new(sel_name.split(" (").next().unwrap_or(sel_name))
+                                    .strong()
+                                    .size(if is_mobile { 13.5 } else { 14.5 })
+                                    .color(egui::Color32::from_rgb(236, 239, 244)),
+                            );
+                            // Pulsing Green LIVE / Amber TIME-WARP status pill!
+                            let pulse = 0.45 + 0.55 * (0.5 + 0.5 * (elapsed_s * 4.2).sin());
+                            let badge_col = if live_ok {
+                                egui::Color32::from_rgb(74, 222, 128)
+                            } else {
+                                egui::Color32::from_rgb(212, 168, 83)
+                            };
+                            let (dot_r, _) = ui.allocate_exact_size(egui::vec2(8.0, 10.0), egui::Sense::hover());
+                            ui.painter().circle_filled(
+                                dot_r.center(),
+                                3.0,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    badge_col.r(),
+                                    badge_col.g(),
+                                    badge_col.b(),
+                                    (pulse * 255.0) as u8,
+                                ),
+                            );
+                            let badge_txt = if live_ok {
+                                if self.vi_lang { "THỰC TẾ" } else { "LIVE" }
+                            } else if self.vi_lang {
+                                "MÔ PHỎNG"
+                            } else {
+                                "WARP"
+                            };
+                            ui.label(egui::RichText::new(badge_txt).size(10.5).strong().color(badge_col));
+
                             if is_mobile {
                                 let icon = if self.mobile_hud_expanded { "^" } else { "v" };
                                 if ui.small_button(icon).clicked() {
@@ -616,59 +1117,116 @@ impl eframe::App for Space3DApp {
                                 }
                             }
                         });
+                        if let Some(ref lstr) = light_status_str {
+                            ui.label(egui::RichText::new(format!("c: {}", lstr)).size(11.0).color(egui::Color32::from_rgb(254, 240, 138)));
+                        }
                         if !is_mobile || self.mobile_hud_expanded {
-                            ui.add_space(3.0);
+                            ui.add_space(4.0);
+                            let kcol = egui::Color32::from_rgb(139, 149, 165);
                             egui::Grid::new("kv_grid").num_columns(2).spacing([14.0, 3.0]).show(ui, |ui| {
-                                ui.label(egui::RichText::new(if self.vi_lang { "Vùng" } else { "Scale" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
-                                ui.label(egui::RichText::new(realm_lbl).color(egui::Color32::from_rgb(223, 179, 92)).size(11.5));
+                                ui.label(egui::RichText::new(if self.vi_lang { "Vùng" } else { "Scale" }).color(kcol).size(11.5));
+                                ui.label(egui::RichText::new(realm_lbl).color(egui::Color32::from_rgb(212, 168, 83)).size(11.5));
                                 ui.end_row();
-                                ui.label(egui::RichText::new(if self.vi_lang { "Năm" } else { "Epoch" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
-                                ui.label(egui::RichText::new(format!("{:.2}", sim_year)).size(11.5));
+                                ui.label(egui::RichText::new(if self.vi_lang { "Thời gian" } else { "Epoch" }).color(kcol).size(11.5));
+                                ui.label(egui::RichText::new(cal_str).size(11.5));
                                 ui.end_row();
-                                ui.label(egui::RichText::new(if self.vi_lang { "Tầm nhìn" } else { "Distance" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
+                                ui.label(egui::RichText::new(if self.vi_lang { "Tầm nhìn" } else { "Distance" }).color(kcol).size(11.5));
                                 ui.label(egui::RichText::new(self.format_distance(self.cam_dist_ly)).size(11.5));
                                 ui.end_row();
-                                ui.label(egui::RichText::new(if self.vi_lang { "Dữ liệu" } else { "Catalog" }).color(egui::Color32::from_rgb(143, 156, 178)).size(11.5));
-                                ui.label(egui::RichText::new(format!("{} POI · {}K · {:.0} FPS", self.bodies.len(), self.star_count / 1000, self.fps)).color(egui::Color32::from_rgb(138, 176, 212)).size(11.5));
+                                ui.label(egui::RichText::new(if self.vi_lang { "Dữ liệu" } else { "Catalog" }).color(kcol).size(11.5));
+                                ui.label(
+                                    egui::RichText::new(format!("{} POI · {}K · {:.0} FPS", self.bodies.len(), self.star_count / 1000, self.fps))
+                                        .color(egui::Color32::from_rgb(138, 176, 212))
+                                        .size(11.5),
+                                );
                                 ui.end_row();
                             });
                         }
                     });
             });
 
+        // --- HISTORICAL EPOCH BANNER ---
+        if self.epoch_idx > 0 && !self.measure_mode {
+            let (_, _, t_vi, t_en, d_vi, d_en) = EPOCHS[self.epoch_idx];
+            egui::Area::new(egui::Id::new("epoch_banner"))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, if is_mobile { 64.0 } else { 14.0 }))
+                .show(ctx, |ui| {
+                    egui::Frame::window(ui.style())
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(212, 168, 83, 140)))
+                        .corner_radius(8.0)
+                        .inner_margin(9.0)
+                        .show(ui, |ui| {
+                            ui.set_max_width(if is_mobile { screen_rect.width() - 24.0 } else { 440.0 });
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(if self.vi_lang { t_vi } else { t_en }).strong().color(egui::Color32::from_rgb(212, 168, 83)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button(if self.vi_lang { "Về Hiện tại" } else { "Live" }).clicked() {
+                                        self.apply_epoch(0);
+                                    }
+                                });
+                            });
+                            ui.label(egui::RichText::new(if self.vi_lang { d_vi } else { d_en }).size(11.5).color(egui::Color32::from_rgb(216, 222, 233)));
+                        });
+                });
+        }
+
+        // --- KEY TOAST NOTIFICATION (top-center, 1.35s) ---
+        if let Some((ref k, ref m, ts)) = self.toast {
+            if now.duration_since(ts).as_secs_f32() < 1.35 {
+                egui::Area::new(egui::Id::new("key_toast"))
+                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, if is_mobile { 60.0 } else { 16.0 }))
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        egui::Frame::window(ui.style())
+                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(212, 168, 83, 150)))
+                            .corner_radius(999.0)
+                            .inner_margin(egui::Margin::symmetric(12, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("[{}]", k)).strong().color(egui::Color32::from_rgb(212, 168, 83)).size(11.5));
+                                    ui.label(egui::RichText::new(m).size(11.5));
+                                });
+                            });
+                    });
+            } else {
+                self.toast = None;
+            }
+        }
+
         // --- DISTANCE RULER BANNER ---
         if self.measure_mode {
             egui::Area::new(egui::Id::new("measure_hud"))
-                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, if is_mobile { 92.0 } else { 14.0 }))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, if is_mobile { 64.0 } else { 14.0 }))
                 .show(ctx, |ui| {
                     egui::Frame::window(ui.style()).corner_radius(8.0).inner_margin(8.0).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let label = match (self.measure_a, self.measure_b) {
                                 (Some(a), Some(b)) => {
                                     let d = positions[a].0.distance(positions[b].0);
-                                    let na = if self.vi_lang { self.bodies[a].name_vi } else { self.bodies[a].name_en };
-                                    let nb = if self.vi_lang { self.bodies[b].name_vi } else { self.bodies[b].name_en };
-                                    format!("📏 {} ↔ {}: {}", na, nb, self.format_distance(d))
+                                    let na = (if self.vi_lang { self.bodies[a].name_vi } else { self.bodies[a].name_en }).split(" (").next().unwrap_or("");
+                                    let nb = (if self.vi_lang { self.bodies[b].name_vi } else { self.bodies[b].name_en }).split(" (").next().unwrap_or("");
+                                    format!("{} <-> {}: {}", na, nb, self.format_distance(d))
                                 }
-                                (Some(a), None) => format!("📏 A: {} → Chọn điểm B...", self.bodies[a].name_vi),
-                                _ => (if self.vi_lang { "📏 Chọn 2 thiên thể ở thanh dưới để đo..." } else { "📏 Pick 2 bodies below to measure..." }).to_string(),
+                                (Some(a), None) => format!("A: {} -> ...", self.bodies[a].name_vi.split(" (").next().unwrap_or("")),
+                                _ => (if self.vi_lang { "Chọn 2 thiên thể để đo khoảng cách..." } else { "Pick 2 bodies to measure distance..." }).to_string(),
                             };
                             ui.label(egui::RichText::new(label).color(egui::Color32::from_rgb(212, 168, 83)).strong());
                             if ui.small_button("×").clicked() {
-                                self.measure_mode = false; self.measure_a = None; self.measure_b = None;
+                                self.measure_mode = false;
+                                self.measure_a = None;
+                                self.measure_b = None;
                             }
                         });
                     });
                 });
         }
 
-        // --- SEARCHABLE ASTRO-WIKI & 80+ POI DIRECTORY ---
-        // iPhone: tall full-width iOS bottom sheet (~68% screen height) with 2 tabs (Info / 80+ Index);
-        // Laptop: tall right-side docked observatory drawer!
+        // --- SEARCHABLE ASTRO-WIKI & 349 POI DIRECTORY (with Earth-Scale Cards!) ---
         if self.show_wiki {
             let mut fly_req: Option<usize> = None;
             let mut measure_req: Option<usize> = None;
             let sel_b = &self.bodies[self.selected_idx];
+            let sel_id = sel_b.id;
             let sel_kind_lbl = match sel_b.kind {
                 BodyKind::GalacticCore => if self.vi_lang { "Lõi Thiên Hà (Hố đen siêu khối lượng)" } else { "Galactic Core (SMBH)" },
                 BodyKind::Star => if self.vi_lang { "Ngôi sao trung tâm (G2V)" } else { "Central Star (G2V)" },
@@ -697,6 +1255,7 @@ impl eframe::App for Space3DApp {
             };
             wiki_area.show(ctx, |ui| {
                 egui::Frame::window(ui.style())
+                    .fill(egui::Color32::from_rgba_unmultiplied(11, 13, 18, 245))
                     .corner_radius(if is_mobile { 14.0 } else { 8.0 })
                     .inner_margin(12.0)
                     .show(ui, |ui| {
@@ -708,7 +1267,6 @@ impl eframe::App for Space3DApp {
                         };
                         ui.set_width(panel_w);
 
-                        // Header + Tab Switcher (Info vs 349 POI Index)
                         ui.horizontal(|ui| {
                             let tab0 = if self.vi_lang { "Thông tin" } else { "Info" };
                             let tab1 = if self.vi_lang {
@@ -725,15 +1283,13 @@ impl eframe::App for Space3DApp {
                         ui.separator();
 
                         if self.wiki_tab == 0 {
-                            // --- TAB 0: RICH ASTRONOMICAL ARTICLE & INFOBOX ---
                             egui::ScrollArea::vertical().max_height(body_h).show(ui, |ui| {
-                                ui.label(egui::RichText::new(sel_name).strong().size(16.0).color(egui::Color32::from_rgb(223, 179, 92)));
+                                ui.label(egui::RichText::new(sel_name).strong().size(16.0).color(egui::Color32::from_rgb(212, 168, 83)));
                                 ui.label(egui::RichText::new(sel_kind_lbl).size(11.5).color(egui::Color32::from_rgb(138, 176, 212)));
                                 ui.add_space(6.0);
 
-                                // Quick Action Row
                                 ui.horizontal(|ui| {
-                                    if ui.button(if self.vi_lang { "Đo khoảng cách từ đây" } else { "Measure from here" }).clicked() {
+                                    if ui.button(if self.vi_lang { "Đo từ đây" } else { "Measure here" }).clicked() {
                                         measure_req = Some(self.selected_idx);
                                     }
                                     if ui.button(if self.vi_lang {
@@ -746,18 +1302,47 @@ impl eframe::App for Space3DApp {
                                 });
                                 ui.add_space(8.0);
 
+                                // Earth-Scale Comparison Cards (mirrors HTML solar-system.html!)
+                                if let Some((g, day_vi, day_en)) = body_gravity_and_day(sel_id) {
+                                    egui::Grid::new("earth_scale_cards").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+                                        let card_w = (panel_w - 28.0) * 0.5;
+                                        egui::Frame::NONE
+                                            .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 9))
+                                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26)))
+                                            .corner_radius(5.0)
+                                            .inner_margin(7.0)
+                                            .show(ui, |ui| {
+                                                ui.set_width(card_w);
+                                                ui.label(egui::RichText::new(if self.vi_lang { "60 kg trên Trái Đất" } else { "60 kg on Earth" }).size(10.0).color(egui::Color32::from_rgb(139, 149, 165)));
+                                                ui.label(egui::RichText::new(format!("{:.1} kg ({:.2} g)", 60.0 * g, g)).strong().size(12.0));
+                                            });
+                                        egui::Frame::NONE
+                                            .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 9))
+                                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26)))
+                                            .corner_radius(5.0)
+                                            .inner_margin(7.0)
+                                            .show(ui, |ui| {
+                                                ui.set_width(card_w);
+                                                ui.label(egui::RichText::new(if self.vi_lang { "1 ngày tự quay" } else { "Rotation Day" }).size(10.0).color(egui::Color32::from_rgb(139, 149, 165)));
+                                                ui.label(egui::RichText::new(if self.vi_lang { day_vi } else { day_en }).strong().size(12.0));
+                                            });
+                                        ui.end_row();
+                                    });
+                                    ui.add_space(6.0);
+                                }
+
                                 // Structured Astronomical Infobox
                                 egui::Frame::NONE
-                                    .fill(egui::Color32::from_rgba_unmultiplied(24, 30, 44, 210))
-                                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42)))
+                                    .fill(egui::Color32::from_rgba_unmultiplied(138, 176, 212, 14))
+                                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36)))
                                     .corner_radius(6.0)
                                     .inner_margin(9.0)
                                     .show(ui, |ui| {
                                         ui.set_width(panel_w - 22.0);
                                         egui::Grid::new("wiki_infobox").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
-                                            let kcol = egui::Color32::from_rgb(143, 156, 178);
+                                            let kcol = egui::Color32::from_rgb(139, 149, 165);
                                             if sel_au_real > 0.0 {
-                                                ui.label(egui::RichText::new(if self.vi_lang { "Khoảng cách Mặt Trời" } else { "Heliocentric Dist" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Cách Mặt Trời" } else { "Heliocentric" }).color(kcol).size(11.5));
                                                 let lmin = sel_au_real * 8.3167;
                                                 let lstr = if lmin >= 60.0 { format!("{:.2} AU ({:.1}h c)", sel_au_real, lmin / 60.0) } else { format!("{:.3} AU ({:.1}m c)", sel_au_real, lmin) };
                                                 ui.label(egui::RichText::new(lstr).strong().size(11.5));
@@ -770,7 +1355,6 @@ impl eframe::App for Space3DApp {
                                             ui.label(egui::RichText::new(if self.vi_lang { "Cách tâm Ngân Hà" } else { "Galactocentric R" }).color(kcol).size(11.5));
                                             ui.label(egui::RichText::new(format!("{:.0} ly", dist_core_ly)).size(11.5));
                                             ui.end_row();
-
                                             if sel_period.abs() > 0.0 {
                                                 ui.label(egui::RichText::new(if self.vi_lang { "Chu kỳ quỹ đạo" } else { "Orbital Period" }).color(kcol).size(11.5));
                                                 let pstr = if sel_period.abs() >= 365.25 {
@@ -789,7 +1373,7 @@ impl eframe::App for Space3DApp {
                                                 ui.end_row();
                                             }
                                             if sel_incl.abs() > 0.0 {
-                                                ui.label(egui::RichText::new(if self.vi_lang { "Độ nghiêng quỹ đạo" } else { "Inclination" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Độ nghiêng" } else { "Inclination" }).color(kcol).size(11.5));
                                                 ui.label(egui::RichText::new(format!("{:.2}°", sel_incl)).size(11.5));
                                                 ui.end_row();
                                             }
@@ -799,7 +1383,7 @@ impl eframe::App for Space3DApp {
                                                 ui.end_row();
                                             }
                                             if let Some((gl, gb, _)) = sel_gal_lbd {
-                                                ui.label(egui::RichText::new(if self.vi_lang { "Tọa độ Thiên Hà (l, b)" } else { "Galactic (l, b)" }).color(kcol).size(11.5));
+                                                ui.label(egui::RichText::new(if self.vi_lang { "Tọa độ (l, b)" } else { "Galactic (l, b)" }).color(kcol).size(11.5));
                                                 ui.label(egui::RichText::new(format!("{:.1}°, {:+.1}°", gl, gb)).size(11.5));
                                                 ui.end_row();
                                             }
@@ -807,22 +1391,15 @@ impl eframe::App for Space3DApp {
                                     });
 
                                 ui.add_space(10.0);
-                                ui.label(egui::RichText::new(if self.vi_lang { "Tổng quan" } else { "Overview" }).strong().size(12.5).color(egui::Color32::from_rgb(223, 179, 92)));
+                                ui.label(egui::RichText::new(if self.vi_lang { "Tổng quan" } else { "Overview" }).strong().size(12.5).color(egui::Color32::from_rgb(212, 168, 83)));
                                 ui.add_space(3.0);
-                                ui.label(egui::RichText::new(sel_summary).size(13.0).color(egui::Color32::from_rgb(228, 236, 246)));
-                                ui.add_space(10.0);
-                                ui.label(egui::RichText::new(if self.vi_lang {
-                                    "Mẹo điều khiển: Chạm trực tiếp vào bất kỳ thiên thể nào trên màn hình để bay tới; dùng 2 ngón tay chụm/mở để xuyên suốt từ quỹ đạo ISS ra toàn bộ Dải Ngân Hà trong 1 không gian f64 duy nhất."
-                                } else {
-                                    "Tip: Tap any celestial body directly on screen to focus; pinch with two fingers to zoom seamlessly from ISS orbit out to the full Milky Way in one unified f64 space."
-                                }).size(11.5).color(egui::Color32::from_rgb(143, 156, 178)));
+                                ui.label(egui::RichText::new(sel_summary).size(13.0).color(egui::Color32::from_rgb(220, 232, 246)));
                             });
                         } else {
-                            // --- TAB 1: FULL-HEIGHT SEARCHABLE 80+ POI DIRECTORY ---
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.wiki_query)
                                     .desired_width(panel_w - 8.0)
-                                    .hint_text(if self.vi_lang { "Tìm 80+ thiên thể, Kepler, hố đen, tàu..." } else { "Search 80+ planets, Kepler, nebulae, probes..." }),
+                                    .hint_text(if self.vi_lang { "Tìm 349 thiên thể, Kepler, hố đen, tàu..." } else { "Search 349 planets, Kepler, nebulae, probes..." }),
                             );
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
@@ -882,63 +1459,178 @@ impl eframe::App for Space3DApp {
             }
         }
 
-        // --- LAPTOP-ONLY BOTTOM-LEFT KEYBOARD SHORTCUT HINT (hidden on iPhone!) ---
+        // --- LAPTOP TOGGLEABLE BOTTOM-LEFT SHORTCUT LEGEND (K key) ---
         if !is_mobile {
-            egui::Area::new(egui::Id::new("kb_hint"))
-                .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -14.0))
+            egui::Area::new(egui::Id::new("sc_legend"))
+                .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(14.0, -14.0))
                 .show(ctx, |ui| {
                     egui::Frame::window(ui.style())
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .corner_radius(if self.show_legend { 8.0 } else { 999.0 })
+                        .inner_margin(egui::Margin::symmetric(10, 5))
                         .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new("Space · [ ] · 0–9 · O · B · D · W · Esc")
-                                    .size(10.5)
-                                    .color(egui::Color32::from_rgb(143, 156, 178)),
-                            );
+                            if !self.show_legend {
+                                if ui.button(if self.vi_lang { "Phím tắt (K)" } else { "Shortcuts (K)" }).clicked() {
+                                    self.show_legend = true;
+                                }
+                            } else {
+                                ui.set_width(214.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(if self.vi_lang { "Phím tắt" } else { "Shortcuts" }).strong().size(11.0).color(egui::Color32::from_rgb(212, 168, 83)));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("-").clicked() { self.show_legend = false; }
+                                    });
+                                });
+                                ui.separator();
+                                let rows: &[(&str, &str)] = if self.vi_lang {
+                                    &[
+                                        ("Tạm dừng / Chạy", "Space"),
+                                        ("Giảm / Tăng tốc", "[ / ]"),
+                                        ("Về Live / Kỷ nguyên", "R / T"),
+                                        ("Toàn cảnh", "0 / Esc"),
+                                        ("8 Hành tinh / MT", "1 - 9"),
+                                        ("Chế độ (Ánh sáng/HZ)", "M"),
+                                        ("Quỹ đạo / Wiki", "O / W"),
+                                        ("Sáng / Đo / Cinema", "B / D / H"),
+                                        ("Tất cả / Ẩn bảng", "? / K"),
+                                    ]
+                                } else {
+                                    &[
+                                        ("Pause / Play", "Space"),
+                                        ("Slower / Faster", "[ / ]"),
+                                        ("Live / Time Machine", "R / T"),
+                                        ("Overview", "0 / Esc"),
+                                        ("8 Planets / Sun", "1 - 9"),
+                                        ("Visual Mode", "M"),
+                                        ("Orbits / Wiki", "O / W"),
+                                        ("Bright / Ruler / Cinema", "B / D / H"),
+                                        ("All / Hide Legend", "? / K"),
+                                    ]
+                                };
+                                egui::Grid::new("sc_rows").num_columns(2).spacing([8.0, 2.5]).show(ui, |ui| {
+                                    for (desc, key) in rows {
+                                        ui.label(egui::RichText::new(*desc).size(10.5).color(egui::Color32::from_rgb(184, 194, 209)));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(egui::RichText::new(*key).size(10.5).strong().color(egui::Color32::from_rgb(241, 245, 249)));
+                                        });
+                                        ui.end_row();
+                                    }
+                                });
+                            }
                         });
                 });
         }
 
-        // --- IPHONE-ONLY SECONDARY TOOLS POPOVER (keeps bottom bar 1 slim row on iPhone!) ---
-        if is_mobile && self.show_mobile_more {
-            egui::Area::new(egui::Id::new("mobile_more_pop"))
-                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-10.0, -64.0))
+        // --- '?' CHEAT-SHEET MODAL ---
+        if self.show_shortcuts_modal {
+            egui::Area::new(egui::Id::new("sc_modal"))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     egui::Frame::window(ui.style())
-                        .corner_radius(12.0)
-                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .fill(egui::Color32::from_rgba_unmultiplied(11, 13, 18, 248))
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(212, 168, 83, 140)))
+                        .corner_radius(10.0)
+                        .inner_margin(16.0)
                         .show(ui, |ui| {
+                            ui.set_width(if is_mobile { screen_rect.width() - 32.0 } else { 440.0 });
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                                if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
-                                    self.show_orbits = !self.show_orbits;
-                                }
-                                if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
-                                    self.measure_mode = !self.measure_mode;
-                                    if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
-                                }
-                                if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
-                                    self.full_bright = !self.full_bright;
-                                }
-                                if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
-                                    self.vi_lang = !self.vi_lang;
+                                ui.label(egui::RichText::new(if self.vi_lang { "Phím tắt điều khiển — Space 3D RS" } else { "Keyboard Shortcuts — Space 3D RS" }).strong().size(14.0).color(egui::Color32::from_rgb(212, 168, 83)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() { self.show_shortcuts_modal = false; }
+                                });
+                            });
+                            ui.separator();
+                            let pairs: &[(&str, &str)] = if self.vi_lang {
+                                &[
+                                    ("Space", "Tạm dừng / Tiếp tục mô phỏng"),
+                                    ("[ / ]", "Giảm / Tăng tốc độ thời gian"),
+                                    ("R / T", "Về 1× Live · Chuyển sự kiện lịch sử"),
+                                    ("0 / 9 / Esc", "Toàn cảnh Ngân Hà · Hệ Mặt Trời · Thoát lớp"),
+                                    ("1 – 8", "Bay thẳng tới 8 Hành tinh"),
+                                    ("M", "Đổi chế độ (Chuẩn / Sóng Ánh Sáng c / Vùng Sự Sống)"),
+                                    ("O / B / D", "Bật tắt Quỹ đạo · Sáng bừng 360° · Đo khoảng cách 3D"),
+                                    ("W / L / H", "Mở Bách khoa 349 POI · Đổi VI/EN · Cinema Mode"),
+                                    ("? / K", "Mở bảng này · Ẩn/hiện chú giải góc dưới-trái"),
+                                ]
+                            } else {
+                                &[
+                                    ("Space", "Pause / Resume simulation"),
+                                    ("[ / ]", "Decrease / Increase time speed"),
+                                    ("R / T", "Reset 1× Live · Cycle historical epochs"),
+                                    ("0 / 9 / Esc", "Milky Way · Solar System · Cascade Escape"),
+                                    ("1 – 8", "Fly directly to the 8 planets"),
+                                    ("M", "Cycle mode (J2000 / Light Wave c / Habitable Zone)"),
+                                    ("O / B / D", "Toggle Orbits · Full-Bright 360° · 3D Distance Ruler"),
+                                    ("W / L / H", "Open 349-POI Wiki · Switch VI/EN · Cinema Mode"),
+                                    ("? / K", "Toggle this help · Toggle bottom-left legend"),
+                                ]
+                            };
+                            egui::Grid::new("sc_modal_grid").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+                                for (k, d) in pairs {
+                                    ui.label(egui::RichText::new(*k).strong().color(egui::Color32::from_rgb(212, 168, 83)).size(12.0));
+                                    ui.label(egui::RichText::new(*d).size(12.0));
+                                    ui.end_row();
                                 }
                             });
                         });
                 });
         }
 
-        // --- BOTTOM CONTROL BAR: Tuned for iPhone 14 Pro Max (430x932) vs Laptop ---
+        // --- IPHONE-ONLY SECONDARY TOOLS POPOVER ---
+        if is_mobile && self.show_mobile_more {
+            egui::Area::new(egui::Id::new("mobile_more_pop"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-10.0, -70.0))
+                .show(ctx, |ui| {
+                    egui::Frame::window(ui.style())
+                        .corner_radius(12.0)
+                        .inner_margin(egui::Margin::symmetric(9, 7))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                    if ui.button(self.visual_mode.label(self.vi_lang)).clicked() {
+                                        self.visual_mode = self.visual_mode.next();
+                                    }
+                                    if ui.button(if self.vi_lang { "Lịch sử" } else { "Epoch" }).clicked() {
+                                        let nxt = (self.epoch_idx + 1) % EPOCHS.len();
+                                        self.apply_epoch(nxt);
+                                    }
+                                    if ui.button(if self.vi_lang { "Cinema" } else { "Cinema" }).clicked() {
+                                        self.cinema_mode = true;
+                                        self.show_mobile_more = false;
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                    if ui.selectable_label(self.show_orbits, if self.vi_lang { "Quỹ đạo" } else { "Orbits" }).clicked() {
+                                        self.show_orbits = !self.show_orbits;
+                                    }
+                                    if ui.selectable_label(self.measure_mode, if self.vi_lang { "Đo" } else { "Ruler" }).clicked() {
+                                        self.measure_mode = !self.measure_mode;
+                                        if !self.measure_mode { self.measure_a = None; self.measure_b = None; }
+                                    }
+                                    if ui.selectable_label(self.full_bright, if self.vi_lang { "Sáng" } else { "Bright" }).clicked() {
+                                        self.full_bright = !self.full_bright;
+                                    }
+                                    if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
+                                        self.vi_lang = !self.vi_lang;
+                                    }
+                                });
+                            });
+                        });
+                });
+        }
+
+        // --- BOTTOM CONTROL BAR: iPhone 14 Pro Max (1 slim row) vs Laptop (Full HTML-parity Observatory Console) ---
         egui::Area::new(egui::Id::new("hud_bottom"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, if is_mobile { -18.0 } else { -12.0 }))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, if is_mobile { -18.0 } else { -14.0 }))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
-                    .corner_radius(if is_mobile { 22.0 } else { 14.0 })
-                    .inner_margin(egui::Margin::symmetric(if is_mobile { 7 } else { 9 }, 5))
+                    .corner_radius(if is_mobile { 22.0 } else { 16.0 })
+                    .inner_margin(egui::Margin::symmetric(if is_mobile { 7 } else { 10 }, 5))
                     .show(ui, |ui| {
                         if is_mobile {
-                            // iPhone 14 Pro Max (430pt): single slim thumb-friendly row above Home Indicator!
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
                                 let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
@@ -950,6 +1642,7 @@ impl eframe::App for Space3DApp {
                                             let t = if self.vi_lang { *vi } else { *en };
                                             if ui.selectable_label(self.speed_idx == idx, t).clicked() {
                                                 self.speed_idx = idx;
+                                                if idx != 0 { self.is_live_now = false; }
                                             }
                                         }
                                     });
@@ -965,41 +1658,46 @@ impl eframe::App for Space3DApp {
                                 }
                             });
                         } else {
-                            // Laptop / Desktop: full 1-row observatory instrument console
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-                                egui::ComboBox::from_id_salt("sel_target")
-                                    .selected_text(sel_name.split(" (").next().unwrap_or(sel_name))
-                                    .width(152.0)
-                                    .show_ui(ui, |ui| {
-                                        for i in 0..self.bodies.len() {
-                                            let lbl = if self.vi_lang { self.bodies[i].name_vi } else { self.bodies[i].name_en };
-                                            if ui.selectable_label(self.selected_idx == i, lbl).clicked() {
-                                                if self.measure_mode {
-                                                    if self.measure_a.is_none() || self.measure_b.is_some() {
-                                                        self.measure_a = Some(i); self.measure_b = None;
-                                                    } else {
-                                                        self.measure_b = Some(i);
-                                                    }
-                                                } else {
-                                                    self.fly_to(i);
-                                                }
-                                            }
-                                        }
-                                    });
-
+                                ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
                                 let sp_lbl = if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 };
                                 egui::ComboBox::from_id_salt("sel_speed")
                                     .selected_text(sp_lbl)
-                                    .width(90.0)
+                                    .width(88.0)
                                     .show_ui(ui, |ui| {
                                         for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
                                             let t = if self.vi_lang { *vi } else { *en };
                                             if ui.selectable_label(self.speed_idx == idx, t).clicked() {
                                                 self.speed_idx = idx;
+                                                if idx != 0 { self.is_live_now = false; }
                                             }
                                         }
                                     });
+
+                                egui::ComboBox::from_id_salt("sel_mode")
+                                    .selected_text(self.visual_mode.label(self.vi_lang))
+                                    .width(106.0)
+                                    .show_ui(ui, |ui| {
+                                        for m in [VisualMode::Normal, VisualMode::LightWave, VisualMode::Habitable] {
+                                            if ui.selectable_label(self.visual_mode == m, m.label(self.vi_lang)).clicked() {
+                                                self.visual_mode = m;
+                                            }
+                                        }
+                                    });
+
+                                let ep_lbl = if self.vi_lang { EPOCHS[self.epoch_idx].2 } else { EPOCHS[self.epoch_idx].3 };
+                                let mut ep_req: Option<usize> = None;
+                                egui::ComboBox::from_id_salt("sel_epoch")
+                                    .selected_text(ep_lbl)
+                                    .width(114.0)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, (_, _, vi, en, _, _)) in EPOCHS.iter().enumerate() {
+                                            if ui.selectable_label(self.epoch_idx == idx, if self.vi_lang { *vi } else { *en }).clicked() {
+                                                ep_req = Some(idx);
+                                            }
+                                        }
+                                    });
+                                if let Some(ei) = ep_req { self.apply_epoch(ei); }
 
                                 ui.separator();
                                 if ui.button(if self.vi_lang { "Ngân Hà" } else { "Milky Way" }).clicked() { self.fly_to(0); }
@@ -1020,6 +1718,9 @@ impl eframe::App for Space3DApp {
                                 }
                                 if ui.button(if self.vi_lang { "VI" } else { "EN" }).clicked() {
                                     self.vi_lang = !self.vi_lang;
+                                }
+                                if ui.button("?").clicked() {
+                                    self.show_shortcuts_modal = !self.show_shortcuts_modal;
                                 }
                             });
                         }

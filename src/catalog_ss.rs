@@ -235,7 +235,7 @@ const EXTRA_SS: &[SsRow] = &[
     ("osiris-apex", "Tàu NASA OSIRIS-APEX", "NASA OSIRIS-APEX", BodyKind::Spacecraft, [0.90, 0.78, 0.52], 0.15, 0.96, 15.0, 345.0, 108.0, 0.18, 3.3, 200.0, 124.0, 1, Some(2016.69),
      "Sau khi thả mẫu Bennu về Trái Đất (2023), tàu tiếp tục bay đuổi theo tiểu hành tinh Apophis cho năm 2029.",
      "After returning Bennu samples in 2023, now heading to rendezvous with asteroid Apophis in 2029."),
-    ("lro", "Tàu quỹ đạo Mặt Trăng LRO", "Lunar Reconnaissance Orbiter", BodyKind::Spacecraft, [0.86, 0.88, 0.92], 0.10, 1.00, 1.82, 0.082, 65.0, 0.0, 89.0, 0.0, 0.0, 4, Some(2009.46),
+    ("lro", "Tàu quỹ đạo Mặt Trăng LRO", "Lunar Reconnaissance Orbiter", BodyKind::Spacecraft, [0.86, 0.88, 0.92], 0.10, 1.00, 0.34, 0.082, 65.0, 0.0, 89.0, 0.0, 0.0, 12, Some(2009.46),
      "Quay quanh Mặt Trăng từ 2009, lập bản đồ địa hình 3D siêu nét chuẩn bị cho chương trình Artemis.",
      "Mapping the Moon in ultra-high resolution since 2009 to guide Artemis landings."),
     ("mro", "Tàu quỹ đạo Sao Hỏa MRO", "Mars Reconnaissance Orbiter", BodyKind::Spacecraft, [0.94, 0.68, 0.48], 0.10, 1.52, 0.82, 0.078, 120.0, 0.0, 93.0, 0.0, 0.0, 5, Some(2005.61),

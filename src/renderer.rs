@@ -39,6 +39,9 @@ pub struct CosmicGpuResources {
     pub star_pipeline: wgpu::RenderPipeline,
     pub star_buf: wgpu::Buffer,
     pub star_count: u32,
+    pub belt_pipeline: wgpu::RenderPipeline,
+    pub belt_buf: wgpu::Buffer,
+    pub belt_count: u32,
     pub body_pipeline: wgpu::RenderPipeline,
     pub body_buf: wgpu::Buffer,
     pub body_capacity: usize,
@@ -53,6 +56,7 @@ impl CosmicGpuResources {
         queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
         stars: &[StarVertex],
+        belts: &[StarVertex],
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("space_3d_wgsl"),
@@ -204,6 +208,42 @@ impl CosmicGpuResources {
             cache: None,
         });
 
+        // 1b. Sun-anchored Asteroid Belt & Kuiper Belt Pipeline
+        let belt_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("belt_pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_belt"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<StarVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32,
+                        3 => Float32
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_star"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         // 2. Analytic Raycast Planet / Sun / Sgr A* Pipeline (alpha-blended, depth-sorted back-to-front on CPU!)
         let body_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("body_pipeline"),
@@ -284,6 +324,12 @@ impl CosmicGpuResources {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
+        let belt_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("solar_belts"),
+            contents: bytemuck::cast_slice(belts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         let body_capacity = 1024;
         let body_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("body_instances"),
@@ -306,6 +352,9 @@ impl CosmicGpuResources {
             star_pipeline,
             star_buf,
             star_count: stars.len() as u32,
+            belt_pipeline,
+            belt_buf,
+            belt_count: belts.len() as u32,
             body_pipeline,
             body_buf,
             body_capacity,
@@ -358,6 +407,12 @@ impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
                 render_pass.set_bind_group(0, &gpu.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, gpu.star_buf.slice(..));
                 render_pass.draw(0..6, 0..gpu.star_count);
+            }
+            if gpu.belt_count > 0 && self.uniforms.params[3] < 8.0 {
+                render_pass.set_pipeline(&gpu.belt_pipeline);
+                render_pass.set_bind_group(0, &gpu.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, gpu.belt_buf.slice(..));
+                render_pass.draw(0..6, 0..gpu.belt_count);
             }
             let lc = self.lines.len().min(gpu.line_capacity) as u32;
             if lc >= 2 {

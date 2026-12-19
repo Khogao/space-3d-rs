@@ -32,30 +32,31 @@ impl Rng {
 }
 
 const SPECTRAL: [[f32; 3]; 7] = [
-    [0.58, 0.76, 1.00], // O
-    [0.72, 0.85, 1.00], // B
-    [0.90, 0.94, 1.00], // A
-    [0.98, 0.95, 0.86], // F
-    [1.00, 0.87, 0.66], // G
-    [0.96, 0.68, 0.42], // K
-    [0.86, 0.46, 0.28], // M
+    [0.64, 0.78, 1.00], // O (luminous silver-blue)
+    [0.76, 0.85, 0.98], // B (silver-blue)
+    [0.92, 0.95, 0.99], // A (crisp starlight white)
+    [0.99, 0.95, 0.86], // F (warm cream)
+    [1.00, 0.87, 0.66], // G (solar gold)
+    [0.96, 0.68, 0.42], // K (amber)
+    [0.86, 0.48, 0.30], // M (warm red)
 ];
-const H2_ROSE: [f32; 3] = [0.90, 0.40, 0.56];
-const CORE_GOLD: [f32; 3] = [1.00, 0.82, 0.54];
+const H2_ROSE: [f32; 3] = [0.92, 0.42, 0.58];
+const CORE_GOLD: [f32; 3] = [0.99, 0.84, 0.58];
 
 fn pick_spectral(rng: &mut Rng, young_arm: bool) -> [f32; 3] {
     let p = rng.f32();
     if young_arm {
-        if p < 0.08 { SPECTRAL[0] }
-        else if p < 0.26 { SPECTRAL[1] }
-        else if p < 0.48 { SPECTRAL[2] }
-        else if p < 0.68 { SPECTRAL[3] }
-        else if p < 0.84 { SPECTRAL[4] }
+        // Boost luminous silver-blue O/B/A arm stars to match HTML Gaia palette!
+        if p < 0.22 { SPECTRAL[0] }
+        else if p < 0.52 { SPECTRAL[1] }
+        else if p < 0.76 { SPECTRAL[2] }
+        else if p < 0.88 { SPECTRAL[3] }
+        else if p < 0.96 { SPECTRAL[4] }
         else { SPECTRAL[5] }
     } else {
         if p < 0.16 { SPECTRAL[3] }
-        else if p < 0.50 { SPECTRAL[4] }
-        else if p < 0.82 { SPECTRAL[5] }
+        else if p < 0.52 { SPECTRAL[4] }
+        else if p < 0.84 { SPECTRAL[5] }
         else { SPECTRAL[6] }
     }
 }
@@ -201,4 +202,36 @@ pub fn generate_milky_way(count: usize) -> Vec<StarVertex> {
     }
 
     stars
+}
+
+/// Generate 3,600 Solar System Asteroid Belt (1,400) + Kuiper Belt (2,200) particles in Sun-relative light-years!
+pub fn generate_solar_belts() -> Vec<StarVertex> {
+    let mut rng = Rng(0x501A_4B31_7000_2026);
+    let mut pts = Vec::with_capacity(3600);
+    let ss_ly = 0.0001_f32;
+    // Asteroid Belt (23.5..28.0 visual SS units)
+    for _ in 0..1400 {
+        let r = (23.5 + rng.f32() * 4.5) * ss_ly;
+        let a = rng.f32() * std::f32::consts::TAU;
+        let y = rng.signed() * 0.42 * ss_ly;
+        pts.push(StarVertex {
+            pos: [a.cos() * r, y, a.sin() * r],
+            color: [0.62, 0.68, 0.76],
+            size: 0.75 + rng.f32() * 0.65,
+            speed_mult: 0.50, // used as base alpha in vs_belt
+        });
+    }
+    // Outer Kuiper Belt (67.0..86.0 visual SS units)
+    for _ in 0..2200 {
+        let r = (67.0 + rng.f32() * 19.0) * ss_ly;
+        let a = rng.f32() * std::f32::consts::TAU;
+        let y = rng.signed() * 1.45 * ss_ly;
+        pts.push(StarVertex {
+            pos: [a.cos() * r, y, a.sin() * r],
+            color: [0.54, 0.69, 0.84],
+            size: 0.85 + rng.f32() * 0.75,
+            speed_mult: 0.36,
+        });
+    }
+    pts
 }

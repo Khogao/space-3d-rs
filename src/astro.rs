@@ -590,8 +590,8 @@ pub fn compute_all_positions(bodies: &[BodyDef], days_since_j2000: f64) -> Vec<(
             if pidx == 1 {
                 parent_pos + kepler_offset_ly(b, days_since_j2000)
             } else {
-                // Moon / ISS orbiting planet around non-rotating anchor
-                let m_rad = ((days_since_j2000 / b.period_days) % 1.0) * std::f64::consts::TAU;
+                // Moon / ISS orbiting planet around non-rotating anchor (with exact initial phase l0_deg!)
+                let m_rad = ((days_since_j2000 / b.period_days) % 1.0) * std::f64::consts::TAU + b.l0_deg.to_radians();
                 let inc = b.incl_deg.to_radians();
                 let r = b.orbit_r_ss * SS_UNIT_LY;
                 let x = m_rad.cos() * r;

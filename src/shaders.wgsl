@@ -103,6 +103,28 @@ fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col, intensity * in.alpha);
 }
 
+// Sun-anchored Asteroid Belt & Kuiper Belt particles (zero f64 jitter via u.sun_rel!)
+@vertex
+fn vs_belt(@builtin(vertex_index) vid: u32, s: StarIn) -> StarOut {
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0, -1.0), vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0,  1.0), vec2<f32>(-1.0,  1.0)
+    );
+    let corner = quad[vid];
+    let rel = u.sun_rel.xyz + s.pos;
+    let dist = max(length(rel), 0.0001);
+    let world_sz = s.size * dist * 0.0022;
+    let world_pos = rel + (u.cam_right.xyz * corner.x + u.cam_up.xyz * corner.y) * world_sz;
+
+    var out: StarOut;
+    out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+    out.uv = corner;
+    out.color = s.color;
+    // Fade belts out gracefully when zooming past 8 ly into Milky Way
+    out.alpha = s.speed_mult * (1.0 - smoothstep(1.5, 8.0, u.params.w));
+    return out;
+}
+
 // -----------------------------------------------------------------------------
 // 2. WORLD-SPACE ANALYTIC RAYCAST SPHERE + 3D SATURN RINGS + NASA ATLAS SHADER
 // -----------------------------------------------------------------------------
@@ -143,9 +165,11 @@ fn vs_body(@builtin(vertex_index) vid: u32, b: BodyIn) -> BodyOut {
         pad = 1.18;
     }
 
-    // Orthonormal billboard basis facing camera from sphere center
-    let bb_fwd = normalize(-b.rel_pos);
-    let bb_right = normalize(cross(u.cam_up.xyz, bb_fwd));
+    // Safe orthonormal billboard basis facing camera from sphere center (zero-length guarded!)
+    let neg_rel = -b.rel_pos;
+    let bb_fwd = select(vec3<f32>(0.0, 0.0, 1.0), normalize(neg_rel), dot(neg_rel, neg_rel) > 1e-12);
+    let r_raw = cross(u.cam_up.xyz, bb_fwd);
+    let bb_right = select(u.cam_right.xyz, normalize(r_raw), dot(r_raw, r_raw) > 1e-6);
     let bb_up = cross(bb_fwd, bb_right);
 
     let r = b.radius * pad;
@@ -255,8 +279,10 @@ fn fs_body(in: BodyOut) -> @location(0) vec4<f32> {
         if (d < 0.48) {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
-        let photon_ring = exp(-pow((d - 0.54) * 14.0, 2.0));
-        let disk = exp(-pow((d - 0.84) * 3.6, 2.0));
+        let pr_v = (d - 0.54) * 14.0;
+        let photon_ring = exp(-(pr_v * pr_v));
+        let dk_v = (d - 0.84) * 3.6;
+        let disk = exp(-(dk_v * dk_v));
         let doppler = 0.72 + 0.38 * (in.uv.x / max(d, 0.001));
         let glow = pow(max(1.0 - (d - 0.48) / 2.1, 0.0), 2.8);
         let col = mix(vec3<f32>(0.90, 0.36, 0.08), vec3<f32>(1.0, 0.94, 0.78), clamp(photon_ring + disk * 0.6, 0.0, 1.0)) * doppler;
@@ -375,6 +401,27 @@ fn fs_body(in: BodyOut) -> @location(0) vec4<f32> {
     }
 
     // -------------------------------------------------------------------------
+    // STYLE 10: GALACTIC CORE VOLUMETRIC WARM HAZE (2:1 Elliptical Bulge Glow)
+    // -------------------------------------------------------------------------
+    if (sid == 10) {
+        let e = length(vec2<f32>(in.uv.x * 0.48, in.uv.y * 0.92));
+        if (e > 1.0) { discard; }
+        let g = pow(1.0 - e, 2.4);
+        let col = mix(vec3<f32>(1.0, 0.78, 0.46), vec3<f32>(1.0, 0.98, 0.92), pow(1.0 - e, 3.0));
+        return vec4<f32>(col, g * 0.36);
+    }
+
+    // -------------------------------------------------------------------------
+    // STYLE 11: FERMI BUBBLES TRANSLUCENT GAMMA-RAY LOBES
+    // -------------------------------------------------------------------------
+    if (sid == 11) {
+        let e = length(vec2<f32>(in.uv.x * 0.62, in.uv.y * 0.42));
+        if (e > 1.0) { discard; }
+        let shell = pow(1.0 - e, 1.35) * (0.35 + 0.65 * e);
+        return vec4<f32>(vec3<f32>(0.61, 0.42, 0.66), shell * 0.14);
+    }
+
+    // -------------------------------------------------------------------------
     // STYLE 5: SOFT OBSERVATORY MARKER (Fallback)
     // -------------------------------------------------------------------------
     if (sid == 5) {
@@ -385,8 +432,9 @@ fn fs_body(in: BodyOut) -> @location(0) vec4<f32> {
         return vec4<f32>(col, clamp(halo * 0.48 + core * 0.92, 0.0, 1.0));
     }
 
-    // Exact world-space Sun lighting direction for this body
-    let l_world = normalize(u.sun_rel.xyz - in.rel_pos);
+    // Exact world-space Sun lighting direction (zero-length guarded!)
+    let to_sun_raw = u.sun_rel.xyz - in.rel_pos;
+    let l_world = select(vec3<f32>(1.0, 0.0, 0.0), normalize(to_sun_raw), dot(to_sun_raw, to_sun_raw) > 1e-12);
 
     // -------------------------------------------------------------------------
     // STYLE 3: SATURN WITH TRUE 3D RAY-PLANE INTERSECTED CASSINI RINGS + SHADOW
@@ -416,7 +464,8 @@ fn fs_body(in: BodyOut) -> @location(0) vec4<f32> {
                 if (rr > 1.24 && rr < 2.38) {
                     let t = (rr - 1.24) / 1.14;
                     let cassini = 1.0 - smoothstep(0.60, 0.625, t) * (1.0 - smoothstep(0.675, 0.70, t));
-                    let encke = 1.0 - 0.55 * exp(-pow((t - 0.87) * 55.0, 2.0));
+                    let en_v = (t - 0.87) * 55.0;
+                    let encke = 1.0 - 0.55 * exp(-(en_v * en_v));
                     let fine_bands = 0.76 + 0.16 * sin(t * 58.0) + 0.08 * cos(t * 145.0);
                     let r_tint = mix(vec3<f32>(0.76, 0.69, 0.56), vec3<f32>(0.93, 0.86, 0.72), smoothstep(0.05, 0.52, t));
 
@@ -477,13 +526,15 @@ fn fs_body(in: BodyOut) -> @location(0) vec4<f32> {
         // Combine day surface + soft sunlit clouds
         let day_with_clouds = mix(day_tex, vec3<f32>(0.96, 0.98, 1.0), cloud_tex * 0.52);
 
-        // Ocean specular glint (Blinn-Phong where blue channel dominates land)
-        let half_v = normalize(l_world + in.bb_fwd);
+        // Ocean specular glint (zero-length guarded for backlit eclipse angles!)
+        let hv_raw = l_world + in.bb_fwd;
+        let half_v = select(in.bb_fwd, normalize(hv_raw), dot(hv_raw, hv_raw) > 1e-6);
         let ocean_mask = smoothstep(0.02, 0.14, day_tex.b - day_tex.r) * (1.0 - cloud_tex * 0.75);
         let spec = pow(max(dot(n_world, half_v), 0.0), 36.0) * ocean_mask * max(ndotl, 0.0) * 0.42;
 
-        // Warm golden sunset terminator band
-        let twilight = exp(-pow((ndotl + 0.015) * 9.5, 2.0)) * vec3<f32>(1.0, 0.44, 0.14) * 0.24;
+        // Warm golden sunset terminator band (explicit squaring — zero Metal/WebGL2 pow(neg) NaN!)
+        let tw_v = (ndotl + 0.015) * 9.5;
+        let twilight = exp(-(tw_v * tw_v)) * vec3<f32>(1.0, 0.44, 0.14) * 0.24;
 
         // Crisp NASA Black Marble city lights on the night hemisphere (masked slightly by thick clouds)
         let night_mask = smoothstep(0.06, -0.16, ndotl);
