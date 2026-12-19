@@ -618,6 +618,10 @@ impl eframe::App for Space3DApp {
                     if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 {
                         continue;
                     }
+                    // Hide oversized galactic-scale Milky Way landmarks when zoomed inside the Solar System!
+                    if b.kind == BodyKind::Landmark && self.cam_dist_ly < 15.0 && i != self.selected_idx {
+                        continue;
+                    }
                     // High-speed isolation: hide whizzing moons/satellites around focused planet (or parent when focused on moon/craft)
                     if high_speed_focus {
                         if b.parent_idx == Some(self.selected_idx) && self.selected_idx != 1 {
@@ -697,6 +701,8 @@ impl eframe::App for Space3DApp {
                     };
                     let rad = if b.id == "sun" && self.cam_dist_ly > 20.0 {
                         (self.cam_dist_ly * 0.008).min(380.0) as f32
+                    } else if b.kind == BodyKind::Spacecraft {
+                        (b.vis_radius_ly * 0.52) as f32
                     } else {
                         b.vis_radius_ly as f32
                     };
@@ -1283,7 +1289,10 @@ impl eframe::App for Space3DApp {
                         ui.separator();
 
                         if self.wiki_tab == 0 {
-                            egui::ScrollArea::vertical().max_height(body_h).show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .min_scrolled_height(body_h)
+                                .max_height(body_h)
+                                .show(ui, |ui| {
                                 ui.label(egui::RichText::new(sel_name).strong().size(16.0).color(egui::Color32::from_rgb(212, 168, 83)));
                                 ui.label(egui::RichText::new(sel_kind_lbl).size(11.5).color(egui::Color32::from_rgb(138, 176, 212)));
                                 ui.add_space(6.0);
@@ -1416,7 +1425,11 @@ impl eframe::App for Space3DApp {
                             });
                             ui.add_space(5.0);
                             let q = self.wiki_query.trim().to_lowercase();
-                            egui::ScrollArea::vertical().max_height((body_h - 68.0).max(200.0)).show(ui, |ui| {
+                            let list_h = (body_h - 86.0).max(240.0);
+                            egui::ScrollArea::vertical()
+                                .min_scrolled_height(list_h)
+                                .max_height(list_h)
+                                .show(ui, |ui| {
                                 for i in 0..self.bodies.len() {
                                     let b = &self.bodies[i];
                                     let cat_ok = match self.wiki_cat {
