@@ -12,6 +12,7 @@ use crate::renderer::{
     build_camera_matrices, BodyInstance, CosmicGpuResources, CosmicPaintCallback, LineVertex,
     Uniforms,
 };
+use crate::spacecraft_meshes::{build_jwst_mesh, build_parker_mesh, parse_iss_glb, MeshVertex};
 use crate::wiki_fetch::{WikiCache, WikiLoadState};
 
 const SPEEDS: &[(f64, &str, &str)] = &[
@@ -210,6 +211,8 @@ pub struct Space3DApp {
     show_shortcuts_modal: bool,
     toast: Option<(String, String, Instant)>,
     wiki_cache: WikiCache,
+    iss_ready: bool,
+    iss_pending_upload: std::sync::Arc<std::sync::Mutex<Option<Vec<MeshVertex>>>>,
     star_count: usize,
 }
 
@@ -223,6 +226,34 @@ impl Space3DApp {
         let stars = generate_milky_way(star_count);
         let belts = generate_solar_belts();
         let m31 = generate_andromeda(32_000);
+        let jwst_verts = build_jwst_mesh();
+        let parker_verts = build_parker_mesh();
+        let iss_pending_upload: std::sync::Arc<std::sync::Mutex<Option<Vec<MeshVertex>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let iss_verts_init = parse_iss_glb(include_bytes!("../assets/iss.glb"));
+        #[cfg(target_arch = "wasm32")]
+        let iss_verts_init: Option<Vec<MeshVertex>> = None;
+
+        let iss_ready = iss_verts_init.is_some();
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let slot = iss_pending_upload.clone();
+            let ctx_c = cc.egui_ctx.clone();
+            ehttp::fetch(ehttp::Request::get("./iss.glb"), move |res| {
+                if let Ok(resp) = res {
+                    if resp.status == 200 {
+                        if let Some(verts) = parse_iss_glb(&resp.bytes) {
+                            *slot.lock().unwrap() = Some(verts);
+                            ctx_c.request_repaint();
+                        }
+                    }
+                }
+            });
+        }
+
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
             let gpu = CosmicGpuResources::new(
                 &render_state.device,
@@ -231,6 +262,9 @@ impl Space3DApp {
                 &stars,
                 &belts,
                 &m31,
+                iss_verts_init.as_deref(),
+                &jwst_verts,
+                &parker_verts,
             );
             render_state.renderer.write().callback_resources.insert(gpu);
         }
@@ -318,6 +352,8 @@ impl Space3DApp {
             show_shortcuts_modal: false,
             toast: None,
             wiki_cache: WikiCache::default(),
+            iss_ready,
+            iss_pending_upload,
             star_count,
         }
     }
@@ -335,7 +371,8 @@ impl Space3DApp {
         self.desired_dist_ly = match b.id {
             "sgr-a" => 78_000.0,
             "sun" => 0.0095,
-            "iss" | "jwst" | "moon" | "hubble" | "tiangong" => b.vis_radius_ly * 7.5,
+            "iss" | "jwst" | "parker" => b.vis_radius_ly * 4.2,
+            "moon" | "hubble" | "tiangong" => b.vis_radius_ly * 7.5,
             _ if b.kind == BodyKind::Landmark => (b.vis_radius_ly * 14.0).max(1800.0),
             _ => (b.vis_radius_ly * 5.2).max(0.00025),
         };
@@ -633,6 +670,37 @@ impl eframe::App for Space3DApp {
                     aspect,
                 );
 
+                // Check if WASM lazy-loaded NASA iss.glb finished parsing
+                let upload_iss = self.iss_pending_upload.lock().unwrap().take();
+                if upload_iss.is_some() {
+                    self.iss_ready = true;
+                }
+
+                // Determine if a close-up 3D PBR spacecraft mesh (ISS / JWST / Parker) should render
+                let mut active_mesh_id: u8 = 0;
+                let mut active_mesh_body_idx: Option<usize> = None;
+                let mut mesh_xform = [0.0_f32; 4];
+                let mut mesh_rot = [0.0_f32; 4];
+                {
+                    let sb = &self.bodies[self.selected_idx];
+                    let (pos_ly, exists) = positions[self.selected_idx];
+                    if exists && self.cam_dist_ly < sb.vis_radius_ly * 60.0 {
+                        let mid = match sb.id {
+                            "iss" if self.iss_ready => 1,
+                            "jwst" => 2,
+                            "parker" => 3,
+                            _ => 0,
+                        };
+                        if mid > 0 {
+                            active_mesh_id = mid;
+                            active_mesh_body_idx = Some(self.selected_idx);
+                            let rel = (pos_ly - cam_pos).as_vec3();
+                            mesh_xform = [rel.x, rel.y, rel.z, (sb.vis_radius_ly * 1.15) as f32];
+                            mesh_rot = [elapsed_s * 0.14, 0.22, 0.0, 1.0];
+                        }
+                    }
+                }
+
                 // Build floating-origin f32 body instances (sorted back-to-front)
                 let mut body_insts: Vec<(f64, BodyInstance)> = Vec::with_capacity(self.bodies.len() + 4);
 
@@ -669,7 +737,7 @@ impl eframe::App for Space3DApp {
 
                 for (i, b) in self.bodies.iter().enumerate() {
                     let (pos_ly, exists) = positions[i];
-                    if !exists {
+                    if !exists || active_mesh_body_idx == Some(i) {
                         continue;
                     }
                     if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 {
@@ -1043,6 +1111,8 @@ impl eframe::App for Space3DApp {
                         self.cam_dist_ly as f32,
                     ],
                     m31_offset,
+                    mesh_xform,
+                    mesh_rot,
                 };
 
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(
@@ -1052,6 +1122,8 @@ impl eframe::App for Space3DApp {
                         bodies: gpu_bodies,
                         lines,
                         draw_stars: true,
+                        active_mesh_id,
+                        upload_iss,
                     },
                 ));
 

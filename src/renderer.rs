@@ -4,6 +4,7 @@ use glam::{DVec3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::galaxy::StarVertex;
+use crate::spacecraft_meshes::MeshVertex;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -15,6 +16,8 @@ pub struct Uniforms {
     pub sun_rel: [f32; 4],
     pub params: [f32; 4],
     pub m31_offset: [f32; 4],
+    pub mesh_xform: [f32; 4],
+    pub mesh_rot: [f32; 4],
 }
 
 #[repr(C)]
@@ -32,6 +35,44 @@ pub struct BodyInstance {
 pub struct LineVertex {
     pub rel_pos: [f32; 3],
     pub color: [f32; 4],
+}
+
+const BLIT_WGSL: &str = r#"
+@group(0) @binding(0) var t_mesh: texture_2d<f32>;
+@group(0) @binding(1) var s_mesh: sampler;
+
+struct BlitOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_blit(@builtin(vertex_index) vid: u32) -> BlitOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: BlitOut;
+    let p = pos[vid];
+    out.clip_pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
+    let c = textureSample(t_mesh, s_mesh, in.uv);
+    if (c.a < 0.01) { discard; }
+    return c;
+}
+"#;
+
+pub struct MeshOffscreenTarget {
+    pub size: [u32; 2],
+    pub color_view: wgpu::TextureView,
+    pub depth_view: wgpu::TextureView,
+    pub blit_bg: wgpu::BindGroup,
 }
 
 pub struct CosmicGpuResources {
@@ -52,6 +93,15 @@ pub struct CosmicGpuResources {
     pub line_pipeline: wgpu::RenderPipeline,
     pub line_buf: wgpu::Buffer,
     pub line_capacity: usize,
+    pub mesh_pipeline: wgpu::RenderPipeline,
+    pub blit_pipeline: wgpu::RenderPipeline,
+    pub blit_bgl: wgpu::BindGroupLayout,
+    pub blit_sampler: wgpu::Sampler,
+    pub mesh_target: Option<MeshOffscreenTarget>,
+    pub mesh_drawn_this_frame: bool,
+    pub iss_mesh: Option<(wgpu::Buffer, u32)>,
+    pub jwst_mesh: (wgpu::Buffer, u32),
+    pub parker_mesh: (wgpu::Buffer, u32),
 }
 
 impl CosmicGpuResources {
@@ -62,6 +112,9 @@ impl CosmicGpuResources {
         stars: &[StarVertex],
         belts: &[StarVertex],
         m31: &[StarVertex],
+        iss_verts: Option<&[MeshVertex]>,
+        jwst_verts: &[MeshVertex],
+        parker_verts: &[MeshVertex],
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("space_3d_wgsl"),
@@ -168,6 +221,14 @@ impl CosmicGpuResources {
             label: Some("cosmic_layout"),
             bind_group_layouts: &[&bgl],
             push_constant_ranges: &[],
+        });
+
+        let depth_test_write = Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::Less,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
         });
 
         // 1. Additive Blending GPU Spectral Star Pipeline
@@ -366,6 +427,108 @@ impl CosmicGpuResources {
             cache: None,
         });
 
+        // 4. Offscreen Depth-Buffered PBR 3D Spacecraft Mesh Pipeline (Rgba8Unorm + Depth24Plus)
+        let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh_pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_mesh"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<MeshVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x4
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_mesh"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: depth_test_write,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        // 5. Fullscreen Alpha-Blended Blit Pipeline to composite offscreen 3D spacecraft into main pass
+        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh_blit_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+        });
+        let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blit_layout"),
+            bind_group_layouts: &[&blit_bgl],
+            push_constant_ranges: &[],
+        });
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit_pipeline"),
+            layout: Some(&blit_layout),
+            vertex: wgpu::VertexState {
+                module: &blit_shader,
+                entry_point: Some("vs_blit"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_blit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("blit_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         let star_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("milky_way_stars"),
             contents: bytemuck::cast_slice(stars),
@@ -400,6 +563,25 @@ impl CosmicGpuResources {
             mapped_at_creation: false,
         });
 
+        let iss_mesh = iss_verts.filter(|v| !v.is_empty()).map(|v| {
+            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("iss_mesh_buf"),
+                contents: bytemuck::cast_slice(v),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buf, v.len() as u32)
+        });
+        let jwst_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("jwst_mesh_buf"),
+            contents: bytemuck::cast_slice(jwst_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let parker_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("parker_mesh_buf"),
+            contents: bytemuck::cast_slice(parker_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         Self {
             uniform_buf,
             bind_group,
@@ -418,6 +600,15 @@ impl CosmicGpuResources {
             line_pipeline,
             line_buf,
             line_capacity,
+            mesh_pipeline,
+            blit_pipeline,
+            blit_bgl,
+            blit_sampler,
+            mesh_target: None,
+            mesh_drawn_this_frame: false,
+            iss_mesh,
+            jwst_mesh: (jwst_buf, jwst_verts.len() as u32),
+            parker_mesh: (parker_buf, parker_verts.len() as u32),
         }
     }
 }
@@ -427,18 +618,30 @@ pub struct CosmicPaintCallback {
     pub bodies: Vec<BodyInstance>,
     pub lines: Vec<LineVertex>,
     pub draw_stars: bool,
+    pub active_mesh_id: u8, // 0=none, 1=ISS, 2=JWST, 3=Parker
+    pub upload_iss: Option<Vec<MeshVertex>>,
 }
 
 impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
     fn prepare(
         &self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
-        _egui_encoder: &mut wgpu::CommandEncoder,
+        screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        egui_encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(gpu) = resources.get::<CosmicGpuResources>() {
+        if let Some(gpu) = resources.get_mut::<CosmicGpuResources>() {
+            if let Some(ref verts) = self.upload_iss {
+                if !verts.is_empty() && gpu.iss_mesh.is_none() {
+                    let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("iss_mesh_buf_wasm"),
+                        contents: bytemuck::cast_slice(verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    gpu.iss_mesh = Some((buf, verts.len() as u32));
+                }
+            }
             queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
             let bc = self.bodies.len().min(gpu.body_capacity);
             if bc > 0 {
@@ -447,6 +650,104 @@ impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
             let lc = self.lines.len().min(gpu.line_capacity);
             if lc > 0 {
                 queue.write_buffer(&gpu.line_buf, 0, bytemuck::cast_slice(&self.lines[..lc]));
+            }
+
+            gpu.mesh_drawn_this_frame = false;
+            let want_mesh = match self.active_mesh_id {
+                1 => gpu.iss_mesh.is_some(),
+                2 | 3 => true,
+                _ => false,
+            };
+            let w = screen_descriptor.size_in_pixels[0].max(1);
+            let h = screen_descriptor.size_in_pixels[1].max(1);
+            if want_mesh && w > 1 && h > 1 {
+                let need_recreate = gpu
+                    .mesh_target
+                    .as_ref()
+                    .map_or(true, |t| t.size != [w, h]);
+                if need_recreate {
+                    let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("mesh_offscreen_color"),
+                        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    });
+                    let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("mesh_offscreen_depth"),
+                        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Depth24Plus,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    });
+                    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    let blit_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("mesh_blit_bg"),
+                        layout: &gpu.blit_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&color_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&gpu.blit_sampler),
+                            },
+                        ],
+                    });
+                    gpu.mesh_target = Some(MeshOffscreenTarget {
+                        size: [w, h],
+                        color_view,
+                        depth_view,
+                        blit_bg,
+                    });
+                }
+
+                if let Some(ref target) = gpu.mesh_target {
+                    let mesh_ref: Option<&(wgpu::Buffer, u32)> = match self.active_mesh_id {
+                        1 => gpu.iss_mesh.as_ref(),
+                        2 => Some(&gpu.jwst_mesh),
+                        3 => Some(&gpu.parker_mesh),
+                        _ => None,
+                    };
+                    if let Some((buf, count)) = mesh_ref {
+                        if *count >= 3 {
+                            let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("spacecraft_mesh_pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &target.color_view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                    view: &target.depth_view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(1.0),
+                                        store: wgpu::StoreOp::Discard,
+                                    }),
+                                    stencil_ops: None,
+                                }),
+                                occlusion_query_set: None,
+                                timestamp_writes: None,
+                            });
+                            pass.set_pipeline(&gpu.mesh_pipeline);
+                            pass.set_bind_group(0, &gpu.bind_group, &[]);
+                            pass.set_vertex_buffer(0, buf.slice(..));
+                            pass.draw(0..*count, 0..1);
+                            gpu.mesh_drawn_this_frame = true;
+                        }
+                    }
+                }
             }
         }
         Vec::new()
@@ -490,6 +791,14 @@ impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
                 render_pass.set_bind_group(0, &gpu.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, gpu.body_buf.slice(..));
                 render_pass.draw(0..6, 0..bc);
+            }
+            // Composite offscreen Depth24Plus 3D spacecraft mesh cleanly over the scene
+            if gpu.mesh_drawn_this_frame {
+                if let Some(ref target) = gpu.mesh_target {
+                    render_pass.set_pipeline(&gpu.blit_pipeline);
+                    render_pass.set_bind_group(0, &target.blit_bg, &[]);
+                    render_pass.draw(0..3, 0..1);
+                }
             }
         }
     }

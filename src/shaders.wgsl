@@ -14,6 +14,8 @@ struct Uniforms {
     sun_rel: vec4<f32>,     // Sun position relative to camera (for planet lighting)
     params: vec4<f32>,      // x: gal_angle, y: time_sec, z: full_bright (0/1), w: cam_dist_ly
     m31_offset: vec4<f32>,  // xyz: Andromeda M31 center relative to camera, w: active (0/1)
+    mesh_xform: vec4<f32>,  // xyz: spacecraft center relative to camera, w: scale
+    mesh_rot: vec4<f32>,    // x: yaw, y: pitch, z: roll, w: active
 };
 
 @group(0) @binding(0)
@@ -614,4 +616,84 @@ fn vs_line(l: LineIn) -> LineOut {
 @fragment
 fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     return in.color;
+}
+
+// -----------------------------------------------------------------------------
+// 4. 3D DEPTH-BUFFERED PBR SPACECRAFT MESH PIPELINE (NASA ISS GLB, JWST, PARKER)
+// -----------------------------------------------------------------------------
+struct MeshIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>, // rgb = albedo, a = metallic/specular
+};
+
+struct MeshOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_rel: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
+};
+
+fn rot_y_vec(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+
+fn rot_x_vec(v: vec3<f32>, a: f32) -> vec3<f32> {
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+
+@vertex
+fn vs_mesh(m: MeshIn) -> MeshOut {
+    var out: MeshOut;
+    let p_rot = rot_y_vec(rot_x_vec(m.pos, u.mesh_rot.y), u.mesh_rot.x);
+    let n_rot = rot_y_vec(rot_x_vec(m.normal, u.mesh_rot.y), u.mesh_rot.x);
+    let w_rel = u.mesh_xform.xyz + p_rot * u.mesh_xform.w;
+    out.clip_pos = u.view_proj * vec4<f32>(w_rel, 1.0);
+    out.world_rel = w_rel;
+    out.world_normal = n_rot;
+    out.color = m.color;
+    return out;
+}
+
+@fragment
+fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n_len = dot(in.world_normal, in.world_normal);
+    var n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), n_len > 1e-10);
+    if (!front) {
+        n = -n;
+    }
+
+    let to_sun_raw = u.sun_rel.xyz - in.world_rel;
+    let l_dir = select(vec3<f32>(1.0, 0.2, 0.0), normalize(to_sun_raw), dot(to_sun_raw, to_sun_raw) > 1e-12);
+    let to_cam_raw = -in.world_rel;
+    let v_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(to_cam_raw), dot(to_cam_raw, to_cam_raw) > 1e-12);
+
+    let ndotl = max(dot(n, l_dir), 0.0);
+    let half_raw = l_dir + v_dir;
+    let h_dir = select(v_dir, normalize(half_raw), dot(half_raw, half_raw) > 1e-10);
+    let ndoth = max(dot(n, h_dir), 0.0);
+
+    let metal = in.color.a;
+    let spec_pow = mix(14.0, 56.0, metal);
+    let spec = pow(ndoth, spec_pow) * (0.28 + 0.72 * metal) * smoothstep(0.0, 0.15, ndotl);
+
+    // Subtle cool Earth-albedo & starlight fill so the dark side still reads as sculptural 3D
+    let earth_fill = max(dot(n, normalize(vec3<f32>(-0.3, -0.8, 0.4))), 0.0) * 0.22;
+    let rim = pow(1.0 - max(dot(n, v_dir), 0.0), 2.8) * 0.28;
+
+    let albedo = in.color.rgb;
+    let lit = if (u.params.z > 0.5) {
+        albedo * (0.68 + 0.38 * ndotl) + vec3<f32>(1.0, 0.96, 0.88) * spec * 0.65
+    } else {
+        albedo * (0.14 + 0.98 * ndotl)
+            + albedo * vec3<f32>(0.55, 0.72, 1.0) * earth_fill
+            + mix(vec3<f32>(1.0, 0.97, 0.92), albedo, metal * 0.65) * spec * 1.15
+            + vec3<f32>(0.68, 0.80, 1.0) * rim
+    };
+
+    return vec4<f32>(aces_tonemap(lit), 1.0);
 }
