@@ -14,6 +14,7 @@ pub struct Uniforms {
     pub cam_pos_gal: [f32; 4],
     pub sun_rel: [f32; 4],
     pub params: [f32; 4],
+    pub m31_offset: [f32; 4],
 }
 
 #[repr(C)]
@@ -42,6 +43,9 @@ pub struct CosmicGpuResources {
     pub belt_pipeline: wgpu::RenderPipeline,
     pub belt_buf: wgpu::Buffer,
     pub belt_count: u32,
+    pub m31_pipeline: wgpu::RenderPipeline,
+    pub m31_buf: wgpu::Buffer,
+    pub m31_count: u32,
     pub body_pipeline: wgpu::RenderPipeline,
     pub body_buf: wgpu::Buffer,
     pub body_capacity: usize,
@@ -57,6 +61,7 @@ impl CosmicGpuResources {
         target_format: wgpu::TextureFormat,
         stars: &[StarVertex],
         belts: &[StarVertex],
+        m31: &[StarVertex],
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("space_3d_wgsl"),
@@ -244,6 +249,49 @@ impl CosmicGpuResources {
             cache: None,
         });
 
+        // 1c. Andromeda Galaxy (M31) Merger Pipeline
+        let m31_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("m31_pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_m31"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<StarVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32,
+                        3 => Float32
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_star"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         // 2. Analytic Raycast Planet / Sun / Sgr A* Pipeline (alpha-blended, depth-sorted back-to-front on CPU!)
         let body_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("body_pipeline"),
@@ -330,6 +378,12 @@ impl CosmicGpuResources {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
+        let m31_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("andromeda_m31"),
+            contents: bytemuck::cast_slice(m31),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         let body_capacity = 1024;
         let body_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("body_instances"),
@@ -355,6 +409,9 @@ impl CosmicGpuResources {
             belt_pipeline,
             belt_buf,
             belt_count: belts.len() as u32,
+            m31_pipeline,
+            m31_buf,
+            m31_count: m31.len() as u32,
             body_pipeline,
             body_buf,
             body_capacity,
@@ -407,6 +464,12 @@ impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
                 render_pass.set_bind_group(0, &gpu.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, gpu.star_buf.slice(..));
                 render_pass.draw(0..6, 0..gpu.star_count);
+            }
+            if gpu.m31_count > 0 && self.uniforms.m31_offset[3] > 0.5 {
+                render_pass.set_pipeline(&gpu.m31_pipeline);
+                render_pass.set_bind_group(0, &gpu.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, gpu.m31_buf.slice(..));
+                render_pass.draw(0..6, 0..gpu.m31_count);
             }
             if gpu.belt_count > 0 && self.uniforms.params[3] < 8.0 {
                 render_pass.set_pipeline(&gpu.belt_pipeline);

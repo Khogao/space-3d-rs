@@ -7,7 +7,7 @@ use crate::astro::{
     build_universe_bodies, compute_all_positions, kepler_offset_ly, solar_gal_pos, BodyDef,
     BodyKind, J2000_UNIX_SEC, SOLAR_GAL_R_LY, SS_UNIT_LY,
 };
-use crate::galaxy::{generate_milky_way, generate_solar_belts};
+use crate::galaxy::{generate_andromeda, generate_milky_way, generate_solar_belts};
 use crate::renderer::{
     build_camera_matrices, BodyInstance, CosmicGpuResources, CosmicPaintCallback, LineVertex,
     Uniforms,
@@ -31,6 +31,9 @@ enum VisualMode {
     Normal,
     LightWave,
     Habitable,
+    HelicalVortex,
+    GravityWell,
+    Milkomeda,
 }
 
 impl VisualMode {
@@ -42,13 +45,22 @@ impl VisualMode {
             (VisualMode::LightWave, false) => "Light Wave (c)",
             (VisualMode::Habitable, true) => "Vùng Sự Sống",
             (VisualMode::Habitable, false) => "Habitable Zone",
+            (VisualMode::HelicalVortex, true) => "Xoắn Ốc 60°",
+            (VisualMode::HelicalVortex, false) => "Helical 60°",
+            (VisualMode::GravityWell, true) => "Hố Hấp Dẫn",
+            (VisualMode::GravityWell, false) => "Gravity Well",
+            (VisualMode::Milkomeda, true) => "Milkomeda +4.5B",
+            (VisualMode::Milkomeda, false) => "Milkomeda +4.5B",
         }
     }
     fn next(self) -> Self {
         match self {
             VisualMode::Normal => VisualMode::LightWave,
             VisualMode::LightWave => VisualMode::Habitable,
-            VisualMode::Habitable => VisualMode::Normal,
+            VisualMode::Habitable => VisualMode::HelicalVortex,
+            VisualMode::HelicalVortex => VisualMode::GravityWell,
+            VisualMode::GravityWell => VisualMode::Milkomeda,
+            VisualMode::Milkomeda => VisualMode::Normal,
         }
     }
 }
@@ -178,6 +190,8 @@ pub struct Space3DApp {
     // Modes & UI
     visual_mode: VisualMode,
     light_elapsed_min: f64,
+    vortex_phase: f64,
+    milkomeda_t: f64,
     vi_lang: bool,
     show_orbits: bool,
     full_bright: bool,
@@ -206,6 +220,7 @@ impl Space3DApp {
 
         let stars = generate_milky_way(star_count);
         let belts = generate_solar_belts();
+        let m31 = generate_andromeda(32_000);
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
             let gpu = CosmicGpuResources::new(
                 &render_state.device,
@@ -213,6 +228,7 @@ impl Space3DApp {
                 render_state.target_format,
                 &stars,
                 &belts,
+                &m31,
             );
             render_state.renderer.write().callback_resources.insert(gpu);
         }
@@ -281,6 +297,8 @@ impl Space3DApp {
             fps: 60.0,
             visual_mode: VisualMode::Normal,
             light_elapsed_min: 0.0,
+            vortex_phase: 0.0,
+            milkomeda_t: 0.0,
             vi_lang: true,
             show_orbits: true,
             full_bright: false,
@@ -318,6 +336,27 @@ impl Space3DApp {
             _ if b.kind == BodyKind::Landmark => (b.vis_radius_ly * 14.0).max(1800.0),
             _ => (b.vis_radius_ly * 5.2).max(0.00025),
         };
+    }
+
+    fn set_visual_mode(&mut self, mode: VisualMode) {
+        self.visual_mode = mode;
+        match mode {
+            VisualMode::Milkomeda => {
+                self.selected_idx = 0; // Galactic Core
+                self.desired_dist_ly = 165_000.0;
+                self.milkomeda_t = 0.0;
+            }
+            VisualMode::HelicalVortex | VisualMode::GravityWell => {
+                if self.cam_dist_ly > 40.0 {
+                    self.selected_idx = 1; // Sun
+                    self.desired_dist_ly = 0.0115;
+                }
+                if mode == VisualMode::HelicalVortex {
+                    self.vortex_phase = 0.0;
+                }
+            }
+            _ => {}
+        }
     }
 
     fn apply_epoch(&mut self, idx: usize) {
@@ -426,7 +465,8 @@ impl eframe::App for Space3DApp {
                     toast_req = Some(("R", if self.vi_lang { "Thời gian thực 1×" } else { "1× Realtime" }));
                 }
                 if inp.key_pressed(egui::Key::M) {
-                    self.visual_mode = self.visual_mode.next();
+                    let nxt = self.visual_mode.next();
+                    self.set_visual_mode(nxt);
                     toast_req = Some(("M", self.visual_mode.label(self.vi_lang)));
                 }
                 if inp.key_pressed(egui::Key::T) {
@@ -536,6 +576,20 @@ impl eframe::App for Space3DApp {
             if eff_scale > 0.0 {
                 self.light_elapsed_min = (self.light_elapsed_min + (dt * eff_scale) / 60.0) % 330.0;
             }
+        }
+        if self.visual_mode == VisualMode::HelicalVortex && time_scale > 0.0 {
+            self.vortex_phase = (self.vortex_phase + dt * 0.45) % 10_000.0;
+        }
+        if self.visual_mode == VisualMode::Milkomeda {
+            if time_scale > 0.0 {
+                self.milkomeda_t = (self.milkomeda_t + dt * 0.045) % 1.0;
+            }
+            let gyr = 2.0 + self.milkomeda_t * 3.5;
+            light_status_str = Some(if self.vi_lang {
+                format!("Milkomeda: +{:.2} tỷ năm (M31 va chạm Ngân Hà)", gyr)
+            } else {
+                format!("Milkomeda: +{:.2} Gyr (M31-MW Merger)", gyr)
+            });
         }
 
         // Full-bleed 3D wgpu Canvas
@@ -751,6 +805,44 @@ impl eframe::App for Space3DApp {
                                 lines.push(LineVertex { rel_pos: p0, color: col });
                                 lines.push(LineVertex { rel_pos: p1, color: col });
                             }
+                            // Physical Dual Comet Tails (Anti-Solar Ion Tail + Velocity-Curved Dust Tail!)
+                            if b.kind == BodyKind::Comet && positions[i].1 {
+                                let cpos = positions[i].0;
+                                let away = (cpos - sun_pos).normalize_or_zero();
+                                let dist_ss = (cpos - sun_pos).length() / SS_UNIT_LY;
+                                // Brighter & longer when closer to Sun (1 / r^0.65)
+                                let strength = (28.0 / dist_ss.max(6.0)).powf(0.65).clamp(0.25, 2.2);
+                                let tail_len = (2.6 * strength) * SS_UNIT_LY;
+                                // 1. Straight blue-cyan Ion tail pointing directly away from Sun
+                                let segs = 8;
+                                for s in 0..segs {
+                                    let t0 = s as f64 / segs as f64;
+                                    let t1 = (s + 1) as f64 / segs as f64;
+                                    let p0 = (cpos + away * (tail_len * 1.15 * t0) - cam_pos).as_vec3().to_array();
+                                    let p1 = (cpos + away * (tail_len * 1.15 * t1) - cam_pos).as_vec3().to_array();
+                                    let a = ((1.0 - t0) * 0.78 * strength.min(1.2)) as f32;
+                                    lines.push(LineVertex { rel_pos: p0, color: [0.45, 0.80, 1.0, a] });
+                                    lines.push(LineVertex { rel_pos: p1, color: [0.35, 0.72, 1.0, a * 0.7] });
+                                }
+                                // 2. Curved warm cream Dust tail lagging behind orbital velocity vector
+                                let vel_dir = if b.period_days > 0.0 {
+                                    let next_p = sun_pos + kepler_offset_ly(b, days_since_j2000 + 2.0);
+                                    (next_p - cpos).normalize_or_zero()
+                                } else {
+                                    away
+                                };
+                                for s in 0..segs {
+                                    let t0 = s as f64 / segs as f64;
+                                    let t1 = (s + 1) as f64 / segs as f64;
+                                    let off0 = away * (tail_len * 0.92 * t0) - vel_dir * (tail_len * 0.36 * t0 * t0);
+                                    let off1 = away * (tail_len * 0.92 * t1) - vel_dir * (tail_len * 0.36 * t1 * t1);
+                                    let p0 = (cpos + off0 - cam_pos).as_vec3().to_array();
+                                    let p1 = (cpos + off1 - cam_pos).as_vec3().to_array();
+                                    let a = ((1.0 - t0) * 0.68 * strength.min(1.2)) as f32;
+                                    lines.push(LineVertex { rel_pos: p0, color: [0.98, 0.86, 0.62, a] });
+                                    lines.push(LineVertex { rel_pos: p1, color: [0.94, 0.78, 0.50, a * 0.65] });
+                                }
+                            }
                         }
                     } else {
                         push_circle_lines(&mut lines, DVec3::ZERO, cam_pos, SOLAR_GAL_R_LY, 65.0, 128, [0.83, 0.66, 0.33, 0.36]);
@@ -814,6 +906,97 @@ impl eframe::App for Space3DApp {
                     }
                 }
 
+                // Visual Mode: Helical Vortex 60° (Sun + 8 Planets corkscrewing through the Milky Way!)
+                if self.visual_mode == VisualMode::HelicalVortex && self.cam_dist_ly < 40.0 {
+                    // 60° inclination relative to ecliptic plane (Sun moving at 220 km/s through Orion Arm)
+                    let axis = DVec3::new(0.0, 0.5_f64, 0.866_025_4);
+                    let trail_len = 84.0 * SS_UNIT_LY;
+                    let segs = 72usize;
+                    // Sun's central golden trajectory beam
+                    for s in 0..segs {
+                        let t0 = s as f64 / segs as f64;
+                        let t1 = (s + 1) as f64 / segs as f64;
+                        let p0 = (sun_pos - axis * (t0 * trail_len) - cam_pos).as_vec3().to_array();
+                        let p1 = (sun_pos - axis * (t1 * trail_len) - cam_pos).as_vec3().to_array();
+                        let a = ((1.0 - t0) * 0.72) as f32;
+                        lines.push(LineVertex { rel_pos: p0, color: [1.0, 0.78, 0.28, a] });
+                        lines.push(LineVertex { rel_pos: p1, color: [1.0, 0.78, 0.28, a * 0.85] });
+                    }
+                    // 8 Planets leaving helical corkscrew trails behind their instantaneous orbits
+                    for b in self.bodies.iter() {
+                        if b.parent_idx != Some(1) || b.kind != BodyKind::Planet || b.period_days <= 0.0 {
+                            continue;
+                        }
+                        // Inner planets coil tightly, outer planets sweep grand arcs
+                        let rewind_days = (b.period_days * 2.2).min(9500.0);
+                        for s in 0..segs {
+                            let t0 = s as f64 / segs as f64;
+                            let t1 = (s + 1) as f64 / segs as f64;
+                            let off0 = kepler_offset_ly(b, days_since_j2000 - t0 * rewind_days) - axis * (t0 * trail_len);
+                            let off1 = kepler_offset_ly(b, days_since_j2000 - t1 * rewind_days) - axis * (t1 * trail_len);
+                            let p0 = (sun_pos + off0 - cam_pos).as_vec3().to_array();
+                            let p1 = (sun_pos + off1 - cam_pos).as_vec3().to_array();
+                            let a = ((1.0 - t0) * 0.82) as f32;
+                            lines.push(LineVertex { rel_pos: p0, color: [b.color[0], b.color[1], b.color[2], a] });
+                            lines.push(LineVertex { rel_pos: p1, color: [b.color[0], b.color[1], b.color[2], a * 0.88] });
+                        }
+                    }
+                }
+
+                // Visual Mode: Einstein Spacetime Gravity Well (3D Warped Wireframe Mesh)
+                if self.visual_mode == VisualMode::GravityWell && self.cam_dist_ly < 40.0 {
+                    let n = 28usize;
+                    let half = 68.0 * SS_UNIT_LY;
+                    // Collect major gravity sources: Sun, Earth, Jupiter, Saturn
+                    let mut wells: Vec<(DVec3, f64, f64)> = Vec::with_capacity(4);
+                    wells.push((sun_pos, 18.0 * SS_UNIT_LY, 4.8 * SS_UNIT_LY));
+                    for (idx, b) in self.bodies.iter().enumerate() {
+                        match b.id {
+                            "jupiter" => wells.push((positions[idx].0, 4.2 * SS_UNIT_LY, 2.2 * SS_UNIT_LY)),
+                            "saturn" => wells.push((positions[idx].0, 2.6 * SS_UNIT_LY, 2.0 * SS_UNIT_LY)),
+                            "earth" => wells.push((positions[idx].0, 1.3 * SS_UNIT_LY, 1.4 * SS_UNIT_LY)),
+                            _ => {}
+                        }
+                    }
+                    let sample_well = |gx: usize, gz: usize| -> (DVec3, f32) {
+                        let fx = (gx as f64 / n as f64) * 2.0 - 1.0;
+                        let fz = (gz as f64 / n as f64) * 2.0 - 1.0;
+                        let wx = sun_pos.x + fx * half;
+                        let wz = sun_pos.z + fz * half;
+                        let mut dep = 0.0_f64;
+                        for &(wp, gm, eps) in &wells {
+                            let dx = wx - wp.x;
+                            let dz = wz - wp.z;
+                            let r = (dx * dx + dz * dz + eps * eps).sqrt();
+                            dep += gm * eps / r;
+                        }
+                        let depth_norm = (dep / (18.0 * SS_UNIT_LY)).clamp(0.0, 1.0) as f32;
+                        (DVec3::new(wx, sun_pos.y - 1.2 * SS_UNIT_LY - dep, wz), depth_norm)
+                    };
+                    let well_color = |d: f32| -> [f32; 4] {
+                        // Cool Astrolabe slate-blue in flat spacetime -> warm brass/gold deep inside gravity well
+                        let r = 0.28 + d * 0.68;
+                        let g = 0.52 + d * 0.24;
+                        let b = 0.82 - d * 0.56;
+                        let a = 0.22 + d * 0.56;
+                        [r, g, b, a]
+                    };
+                    for i in 0..=n {
+                        for j in 0..n {
+                            // X-direction grid lines
+                            let (p0, d0) = sample_well(j, i);
+                            let (p1, d1) = sample_well(j + 1, i);
+                            lines.push(LineVertex { rel_pos: (p0 - cam_pos).as_vec3().to_array(), color: well_color(d0) });
+                            lines.push(LineVertex { rel_pos: (p1 - cam_pos).as_vec3().to_array(), color: well_color(d1) });
+                            // Z-direction grid lines
+                            let (q0, e0) = sample_well(i, j);
+                            let (q1, e1) = sample_well(i, j + 1);
+                            lines.push(LineVertex { rel_pos: (q0 - cam_pos).as_vec3().to_array(), color: well_color(e0) });
+                            lines.push(LineVertex { rel_pos: (q1 - cam_pos).as_vec3().to_array(), color: well_color(e1) });
+                        }
+                    }
+                }
+
                 // 3D Distance Ruler Laser (A <-> B)
                 if let (Some(ia), Some(ib)) = (self.measure_a, self.measure_b) {
                     let pa = (positions[ia].0 - cam_pos).as_vec3().to_array();
@@ -821,6 +1004,23 @@ impl eframe::App for Space3DApp {
                     lines.push(LineVertex { rel_pos: pa, color: [0.98, 0.84, 0.38, 0.95] });
                     lines.push(LineVertex { rel_pos: pb, color: [0.98, 0.84, 0.38, 0.95] });
                 }
+
+                // Compute Andromeda M31 position during Milkomeda +4.5B yr merger mode
+                let m31_offset = if self.visual_mode == VisualMode::Milkomeda {
+                    let t = self.milkomeda_t;
+                    // Smooth inspiral from [130k, 42k, -110k] -> close passage -> merger near [0, 0, 0]
+                    let decay = (1.0 - t).powf(1.35);
+                    let ang = t * std::f64::consts::TAU * 0.85;
+                    let m31_pos = DVec3::new(
+                        decay * (130_000.0 * ang.cos() + 35_000.0 * ang.sin()),
+                        decay * 42_000.0 * (1.0 - 0.5 * t),
+                        decay * (-110_000.0 * ang.cos() + 45_000.0 * ang.sin()),
+                    );
+                    let m31_rel = m31_pos - cam_pos;
+                    [m31_rel.x as f32, m31_rel.y as f32, m31_rel.z as f32, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 0.0]
+                };
 
                 let uniforms = Uniforms {
                     view_proj: view_proj.to_cols_array_2d(),
@@ -839,6 +1039,7 @@ impl eframe::App for Space3DApp {
                         if self.full_bright { 1.0 } else { 0.0 },
                         self.cam_dist_ly as f32,
                     ],
+                    m31_offset,
                 };
 
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(
@@ -1602,7 +1803,8 @@ impl eframe::App for Space3DApp {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                                     if ui.button(self.visual_mode.label(self.vi_lang)).clicked() {
-                                        self.visual_mode = self.visual_mode.next();
+                                        let nxt = self.visual_mode.next();
+                                        self.set_visual_mode(nxt);
                                     }
                                     if ui.button(if self.vi_lang { "Lịch sử" } else { "Epoch" }).clicked() {
                                         let nxt = (self.epoch_idx + 1) % EPOCHS.len();
@@ -1687,16 +1889,27 @@ impl eframe::App for Space3DApp {
                                         }
                                     });
 
+                                let mut mode_req: Option<VisualMode> = None;
                                 egui::ComboBox::from_id_salt("sel_mode")
                                     .selected_text(self.visual_mode.label(self.vi_lang))
-                                    .width(106.0)
+                                    .width(114.0)
                                     .show_ui(ui, |ui| {
-                                        for m in [VisualMode::Normal, VisualMode::LightWave, VisualMode::Habitable] {
+                                        for m in [
+                                            VisualMode::Normal,
+                                            VisualMode::LightWave,
+                                            VisualMode::Habitable,
+                                            VisualMode::HelicalVortex,
+                                            VisualMode::GravityWell,
+                                            VisualMode::Milkomeda,
+                                        ] {
                                             if ui.selectable_label(self.visual_mode == m, m.label(self.vi_lang)).clicked() {
-                                                self.visual_mode = m;
+                                                mode_req = Some(m);
                                             }
                                         }
                                     });
+                                if let Some(m) = mode_req {
+                                    self.set_visual_mode(m);
+                                }
 
                                 let ep_lbl = if self.vi_lang { EPOCHS[self.epoch_idx].2 } else { EPOCHS[self.epoch_idx].3 };
                                 let mut ep_req: Option<usize> = None;

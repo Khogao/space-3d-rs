@@ -13,6 +13,7 @@ struct Uniforms {
     cam_pos_gal: vec4<f32>, // Camera position in Galactocentric ly (for star offset)
     sun_rel: vec4<f32>,     // Sun position relative to camera (for planet lighting)
     params: vec4<f32>,      // x: gal_angle, y: time_sec, z: full_bright (0/1), w: cam_dist_ly
+    m31_offset: vec4<f32>,  // xyz: Andromeda M31 center relative to camera, w: active (0/1)
 };
 
 @group(0) @binding(0)
@@ -122,6 +123,27 @@ fn vs_belt(@builtin(vertex_index) vid: u32, s: StarIn) -> StarOut {
     out.color = s.color;
     // Fade belts out gracefully when zooming past 8 ly into Milky Way
     out.alpha = s.speed_mult * (1.0 - smoothstep(1.5, 8.0, u.params.w));
+    return out;
+}
+
+// Andromeda Galaxy (M31) Merger Simulation vertex shader
+@vertex
+fn vs_m31(@builtin(vertex_index) vid: u32, s: StarIn) -> StarOut {
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0, -1.0), vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0,  1.0), vec2<f32>(-1.0,  1.0)
+    );
+    let corner = quad[vid];
+    let rel = u.m31_offset.xyz + s.pos;
+    let dist = max(length(rel), 1.0);
+    let world_sz = s.size * dist * 0.0011;
+    let world_pos = rel + (u.cam_right.xyz * corner.x + u.cam_up.xyz * corner.y) * world_sz;
+
+    var out: StarOut;
+    out.clip_pos = u.view_proj * vec4<f32>(world_pos, 1.0);
+    out.uv = corner;
+    out.color = s.color;
+    out.alpha = s.speed_mult * u.m31_offset.w;
     return out;
 }
 

@@ -235,3 +235,40 @@ pub fn generate_solar_belts() -> Vec<StarVertex> {
     }
     pts
 }
+
+/// Generate 32,000 Andromeda Galaxy (M31) stars for the Milkomeda (+4.5B yr) merger simulation!
+pub fn generate_andromeda(count: usize) -> Vec<StarVertex> {
+    let mut rng = Rng(0xA4D8_031A_4500_2026);
+    let mut stars = Vec::with_capacity(count);
+    let tilt_x: f32 = 0.62; // ~35 deg inclined relative to Milky Way disk
+    let tilt_z: f32 = -0.34;
+    let (cx, sx) = (tilt_x.cos(), tilt_x.sin());
+    let (cz, sz_r) = (tilt_z.cos(), tilt_z.sin());
+
+    for i in 0..count {
+        let is_core = i < count / 4;
+        let (lx, ly, lz, col) = if is_core {
+            let r = rng.f32().powf(1.8) * 14_000.0;
+            let a = rng.f32() * std::f32::consts::TAU;
+            (a.cos() * r, rng.gauss() * 2_400.0, a.sin() * r, [1.0, 0.88, 0.64])
+        } else {
+            let arm = i % 2;
+            let r = 8_000.0 + rng.f32().powf(0.88) * 66_000.0;
+            let a = (arm as f32) * std::f32::consts::PI + 2.35 * (r / 9_000.0).ln() + rng.gauss() * 0.48;
+            let c = if i % 36 == 0 { H2_ROSE } else { pick_spectral(&mut rng, true) };
+            (a.cos() * r, rng.gauss() * 1_100.0, a.sin() * r, [c[0] * 0.88, c[1] * 0.90, c[2]])
+        };
+        // Tilt Andromeda in 3D space
+        let y1 = ly * cx - lz * sx;
+        let z1 = ly * sx + lz * cx;
+        let x2 = lx * cz - y1 * sz_r;
+        let y2 = lx * sz_r + y1 * cz;
+        stars.push(StarVertex {
+            pos: [x2, y2, z1],
+            color: col,
+            size: 0.70 + rng.f32().powf(2.1) * 1.45,
+            speed_mult: 0.34, // base alpha for vs_m31
+        });
+    }
+    stars
+}

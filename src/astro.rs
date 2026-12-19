@@ -605,3 +605,56 @@ pub fn compute_all_positions(bodies: &[BodyDef], days_since_j2000: f64) -> Vec<(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn catalog_integrity_and_counts() {
+        let bodies = build_universe_bodies();
+        let ss_count = bodies.iter().filter(|b| b.parent_idx.is_some() || b.id == "sun").count();
+        let mw_count = bodies.iter().filter(|b| b.gal_lbd.is_some() || b.id == "sgr-a").count();
+        assert!(ss_count >= 100, "Expected >=100 SS POIs, got {ss_count}");
+        assert!(mw_count >= 200, "Expected >=200 MW POIs, got {mw_count}");
+
+        let mut seen = HashSet::new();
+        for (i, b) in bodies.iter().enumerate() {
+            assert!(seen.insert(b.id), "Duplicate POI id: {}", b.id);
+            if let Some(p) = b.parent_idx {
+                assert!(p < i, "Body {} ({}) has non-topological parent_idx {}", i, b.id, p);
+            }
+            if let Some((l, bb, d)) = b.gal_lbd {
+                assert!((0.0..=360.0).contains(&l), "Invalid galactic l for {}: {}", b.id, l);
+                assert!((-90.0..=90.0).contains(&bb), "Invalid galactic b for {}: {}", b.id, bb);
+                assert!(d > 0.0, "Non-positive galactic dist for {}", b.id);
+            }
+        }
+    }
+
+    #[test]
+    fn positions_finite_across_historical_epochs() {
+        let bodies = build_universe_bodies();
+        // J2000, Apollo 11 (1969), Halley 1986, Halley 2061, -4M yr Fermi Bubbles
+        for days in [0.0, -11_121.0, -5_074.0, 22_488.0, -1.461e9] {
+            let pos = compute_all_positions(&bodies, days);
+            assert_eq!(pos.len(), bodies.len());
+            for (i, (p, _)) in pos.iter().enumerate() {
+                assert!(p.is_finite(), "Non-finite position for {} at days={}", bodies[i].id, days);
+            }
+        }
+    }
+
+    #[test]
+    fn high_eccentricity_kepler_converges() {
+        let bodies = build_universe_bodies();
+        for id in ["halley", "swift-tuttle", "pons-brooks", "sedna"] {
+            let b = bodies.iter().find(|x| x.id == id).expect("missing comet/tno");
+            for d in [0.0, 100.0, 5000.0, 25000.0] {
+                let off = kepler_offset_ly(b, d);
+                assert!(off.is_finite() && off.length() > 0.0, "Kepler failed for {id}");
+            }
+        }
+    }
+}
