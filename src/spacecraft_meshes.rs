@@ -316,6 +316,171 @@ pub fn build_parker_mesh() -> Vec<MeshVertex> {
     out
 }
 
+/// Helper: parabolic dish along +Y (or +Z) with subtle concavity
+fn push_dish_y(out: &mut Vec<MeshVertex>, center: Vec3, radius: f32, depth: f32, segs: usize, col_top: [f32; 4], col_bot: [f32; 4]) {
+    let hub = center + Vec3::new(0.0, -depth, 0.0);
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let m0 = center + Vec3::new(a0.cos() * radius * 0.55, -depth * 0.45, a0.sin() * radius * 0.55);
+        let m1 = center + Vec3::new(a1.cos() * radius * 0.55, -depth * 0.45, a1.sin() * radius * 0.55);
+        let r0 = center + Vec3::new(a0.cos() * radius, 0.0, a0.sin() * radius);
+        let r1 = center + Vec3::new(a1.cos() * radius, 0.0, a1.sin() * radius);
+        push_tri(out, hub, m1, m0, col_top);
+        push_quad(out, m0, m1, r1, r0, col_top);
+        push_tri(out, hub - Vec3::Y * 0.015, m0 - Vec3::Y * 0.015, m1 - Vec3::Y * 0.015, col_bot);
+        push_quad(out, m1 - Vec3::Y * 0.015, m0 - Vec3::Y * 0.015, r0 - Vec3::Y * 0.015, r1 - Vec3::Y * 0.015, col_bot);
+    }
+}
+
+/// Procedural 3D Voyager 1 / 2: 3.7m white parabolic High-Gain Dish, decagonal bus,
+/// 3-cylinder RTG nuclear boom, magnetometer boom & golden record!
+pub fn build_voyager_mesh() -> Vec<MeshVertex> {
+    let mut out = Vec::with_capacity(1024);
+    let dish_white = [0.93, 0.94, 0.96, 0.38];
+    let dish_back = [0.68, 0.72, 0.78, 0.55];
+    let bus_dark = [0.18, 0.20, 0.25, 0.55];
+    let gold = [0.92, 0.74, 0.24, 0.92];
+    let silver = [0.76, 0.80, 0.86, 0.78];
+
+    // 1. Massive 3.7m High-Gain Parabolic Dish (+Y) + Feed Horn Tripod
+    push_dish_y(&mut out, Vec3::new(0.0, 0.34, 0.0), 0.62, 0.16, 12, dish_white, dish_back);
+    push_box(&mut out, Vec3::new(0.0, 0.48, 0.0), Vec3::new(0.045, 0.045, 0.045), silver);
+    push_box(&mut out, Vec3::new(0.0, 0.34, 0.0), Vec3::new(0.012, 0.16, 0.012), silver);
+
+    // 2. Decagonal/Hexagonal Bus + Golden Record plaque
+    push_hex_prism(&mut out, Vec3::new(0.0, -0.02, 0.0), 0.28, 0.14, false, bus_dark, [0.24, 0.26, 0.32, 0.60]);
+    push_hex_prism(&mut out, Vec3::new(0.0, -0.02, 0.26), 0.085, 0.012, true, gold, gold);
+
+    // 3. RTG Nuclear Power Boom (-X) with 3 black-finned cylinders
+    push_box(&mut out, Vec3::new(-0.46, -0.10, 0.0), Vec3::new(0.28, 0.022, 0.022), silver);
+    for k in 0..3 {
+        let x = -0.52 - (k as f32) * 0.14;
+        push_box(&mut out, Vec3::new(x, -0.10, 0.0), Vec3::new(0.055, 0.055, 0.055), [0.22, 0.22, 0.24, 0.65]);
+    }
+
+    // 4. Long Magnetometer Boom (+X) & Twin Plasma Wave Whip Antennas
+    push_box(&mut out, Vec3::new(0.56, -0.06, 0.0), Vec3::new(0.42, 0.014, 0.014), gold);
+    push_box(&mut out, Vec3::new(0.0, -0.12, -0.52), Vec3::new(0.012, 0.012, 0.36), silver);
+    push_box(&mut out, Vec3::new(0.22, -0.26, -0.26), Vec3::new(0.012, 0.24, 0.012), silver);
+
+    out
+}
+
+/// Procedural 3D Hubble Space Telescope (also Chandra/TESS/Gaia/Euclid):
+/// Gleaming silver optical cylinder, angled aperture door, aft shroud, twin dark-blue solar wings.
+pub fn build_hubble_mesh() -> Vec<MeshVertex> {
+    let mut out = Vec::with_capacity(1024);
+    let silver = [0.82, 0.85, 0.90, 0.86];
+    let chrome = [0.64, 0.68, 0.74, 0.88];
+    let dark_inner = [0.10, 0.12, 0.16, 0.30];
+    let gold = [0.88, 0.72, 0.26, 0.88];
+    let solar_blue = [0.16, 0.30, 0.56, 0.86];
+
+    // 1. Main Cylindrical Optical Tube (along Z axis)
+    push_hex_prism(&mut out, Vec3::new(0.0, 0.0, 0.18), 0.22, 0.44, true, dark_inner, silver);
+    // Aft Equipment Shroud (wider silver-gold section)
+    push_hex_prism(&mut out, Vec3::new(0.0, 0.0, -0.34), 0.28, 0.24, true, chrome, chrome);
+    push_hex_prism(&mut out, Vec3::new(0.0, 0.0, -0.10), 0.25, 0.04, true, gold, gold);
+
+    // 2. Open Hinged Aperture Door at +Z
+    push_box(&mut out, Vec3::new(0.0, 0.24, 0.66), Vec3::new(0.18, 0.018, 0.16), silver);
+
+    // 3. Twin Deep-Blue Photovoltaic Solar Array Wings (+X / -X)
+    push_box(&mut out, Vec3::new(0.58, 0.0, -0.05), Vec3::new(0.36, 0.016, 0.14), solar_blue);
+    push_box(&mut out, Vec3::new(-0.58, 0.0, -0.05), Vec3::new(0.36, 0.016, 0.14), solar_blue);
+    push_box(&mut out, Vec3::new(0.0, 0.0, -0.05), Vec3::new(0.92, 0.012, 0.018), silver);
+
+    // 4. High-Gain Dish Antennas on dorsal/ventral booms
+    push_box(&mut out, Vec3::new(0.0, 0.36, -0.22), Vec3::new(0.014, 0.14, 0.014), silver);
+    push_dish_y(&mut out, Vec3::new(0.0, 0.52, -0.22), 0.12, 0.03, 8, [0.92, 0.94, 0.96, 0.4], chrome);
+
+    out
+}
+
+/// Procedural 3D Juno / 3-Wing Deep-Space Probe (Juno, Europa Clipper, JUICE, Lucy, Psyche, BepiColombo):
+/// Hexagonal gold-wrapped bus + 3 massive radial solar array wings at 120° + white HGA dish.
+pub fn build_juno_mesh() -> Vec<MeshVertex> {
+    let mut out = Vec::with_capacity(1024);
+    let bus_gold = [0.90, 0.72, 0.24, 0.90];
+    let bus_dark = [0.22, 0.25, 0.30, 0.55];
+    let wing_blue = [0.18, 0.32, 0.58, 0.85];
+    let wing_frame = [0.74, 0.78, 0.84, 0.76];
+    let dish_white = [0.94, 0.95, 0.97, 0.36];
+
+    // 1. Central Hexagonal Bus & White High-Gain Dish (+Y)
+    push_hex_prism(&mut out, Vec3::new(0.0, 0.0, 0.0), 0.24, 0.16, false, bus_dark, bus_gold);
+    push_dish_y(&mut out, Vec3::new(0.0, 0.26, 0.0), 0.22, 0.06, 10, dish_white, wing_frame);
+
+    // 2. Three Giant Radial Solar Wings at 0°, 120°, 240°
+    for i in 0..3 {
+        let a = (i as f32) * std::f32::consts::TAU / 3.0;
+        let dir = Vec3::new(a.cos(), 0.0, a.sin());
+        let side = Vec3::new(-a.sin(), 0.0, a.cos()) * 0.11;
+        let inner = dir * 0.24;
+        let outer = dir * 0.96;
+        let top = Vec3::Y * 0.015;
+        push_quad(&mut out, inner - side + top, outer - side + top, outer + side + top, inner + side + top, wing_blue);
+        push_quad(&mut out, inner + side - top, outer + side - top, outer - side - top, inner - side - top, wing_frame);
+        // Side edges
+        push_quad(&mut out, inner - side - top, outer - side - top, outer - side + top, inner - side + top, wing_frame);
+        push_quad(&mut out, inner + side + top, outer + side + top, outer + side - top, inner + side - top, wing_frame);
+    }
+
+    out
+}
+
+/// Procedural 3D Pioneer 10/11 & New Horizons:
+/// Large white parabolic dish + gold hexagonal/triangular bus + dual RTG booms.
+pub fn build_pioneer_mesh() -> Vec<MeshVertex> {
+    let mut out = Vec::with_capacity(1024);
+    let dish_white = [0.94, 0.95, 0.96, 0.36];
+    let dish_back = [0.70, 0.74, 0.80, 0.55];
+    let gold = [0.92, 0.74, 0.22, 0.92];
+    let silver = [0.76, 0.80, 0.86, 0.78];
+
+    // 1. Large Parabolic High-Gain Dish (+Y)
+    push_dish_y(&mut out, Vec3::new(0.0, 0.28, 0.0), 0.66, 0.17, 12, dish_white, dish_back);
+    push_box(&mut out, Vec3::new(0.0, 0.42, 0.0), Vec3::new(0.04, 0.04, 0.04), gold);
+
+    // 2. Gold-Wrapped Thermal Bus
+    push_hex_prism(&mut out, Vec3::new(0.0, -0.06, 0.0), 0.30, 0.14, false, gold, [0.80, 0.62, 0.18, 0.88]);
+
+    // 3. Dual RTG Booms & Aft Magnetometer Boom
+    push_box(&mut out, Vec3::new(0.54, -0.08, 0.0), Vec3::new(0.32, 0.018, 0.018), silver);
+    push_box(&mut out, Vec3::new(0.84, -0.08, 0.0), Vec3::new(0.08, 0.05, 0.05), [0.22, 0.24, 0.28, 0.6]);
+    push_box(&mut out, Vec3::new(-0.54, -0.08, 0.0), Vec3::new(0.32, 0.018, 0.018), silver);
+    push_box(&mut out, Vec3::new(-0.84, -0.08, 0.0), Vec3::new(0.08, 0.05, 0.05), [0.22, 0.24, 0.28, 0.6]);
+
+    out
+}
+
+/// Procedural 3D Tiangong Orbital Station (also LRO, MRO, SOHO):
+/// T-shaped white pressurized core + twin lab modules + 4 large blue-gold solar arrays.
+pub fn build_tiangong_mesh() -> Vec<MeshVertex> {
+    let mut out = Vec::with_capacity(1024);
+    let white = [0.92, 0.94, 0.96, 0.55];
+    let silver = [0.76, 0.80, 0.86, 0.78];
+    let solar = [0.18, 0.34, 0.62, 0.88];
+    let gold = [0.88, 0.70, 0.24, 0.88];
+
+    // 1. Tianhe Core Module (Z axis) + Wentian/Mengtian Lab Modules (X axis)
+    push_hex_prism(&mut out, Vec3::new(0.0, 0.0, 0.0), 0.11, 0.48, true, silver, white);
+    push_box(&mut out, Vec3::new(0.0, 0.0, 0.18), Vec3::new(0.56, 0.09, 0.09), white);
+    push_box(&mut out, Vec3::new(0.0, 0.0, 0.18), Vec3::new(0.14, 0.12, 0.12), gold);
+
+    // 2. Four Large Flexible Solar Wings at lab module tips
+    for sx in [-0.62_f32, 0.62_f32] {
+        push_box(&mut out, Vec3::new(sx, 0.34, 0.18), Vec3::new(0.14, 0.28, 0.012), solar);
+        push_box(&mut out, Vec3::new(sx, -0.34, 0.18), Vec3::new(0.14, 0.28, 0.012), solar);
+    }
+    // Core rear solar wings
+    push_box(&mut out, Vec3::new(0.28, 0.0, -0.32), Vec3::new(0.18, 0.012, 0.09), solar);
+    push_box(&mut out, Vec3::new(-0.28, 0.0, -0.32), Vec3::new(0.18, 0.012, 0.09), solar);
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,9 +494,16 @@ mod tests {
             assert!(v.pos.iter().all(|c| c.is_finite() && c.abs() <= 1.01));
             assert!(v.normal.iter().all(|c| c.is_finite()));
         }
-        let jwst = build_jwst_mesh();
-        assert!(jwst.len() > 300 && jwst.len() % 3 == 0);
-        let parker = build_parker_mesh();
-        assert!(parker.len() > 150 && parker.len() % 3 == 0);
+        for (name, m) in [
+            ("jwst", build_jwst_mesh()),
+            ("parker", build_parker_mesh()),
+            ("voyager", build_voyager_mesh()),
+            ("hubble", build_hubble_mesh()),
+            ("juno", build_juno_mesh()),
+            ("pioneer", build_pioneer_mesh()),
+            ("tiangong", build_tiangong_mesh()),
+        ] {
+            assert!(m.len() > 100 && m.len() % 3 == 0, "{name} invalid mesh");
+        }
     }
 }

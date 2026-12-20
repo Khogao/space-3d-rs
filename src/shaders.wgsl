@@ -14,8 +14,6 @@ struct Uniforms {
     sun_rel: vec4<f32>,     // Sun position relative to camera (for planet lighting)
     params: vec4<f32>,      // x: gal_angle, y: time_sec, z: full_bright (0/1), w: cam_dist_ly
     m31_offset: vec4<f32>,  // xyz: Andromeda M31 center relative to camera, w: active (0/1)
-    mesh_xform: vec4<f32>,  // xyz: spacecraft center relative to camera, w: scale
-    mesh_rot: vec4<f32>,    // x: yaw, y: pitch, z: roll, w: active
 };
 
 @group(0) @binding(0)
@@ -349,21 +347,21 @@ fn fs_body(in: BodyOut) -> @location(0) vec4<f32> {
     // -------------------------------------------------------------------------
     if (sid == 7) {
         if (d > 2.55) { discard; }
-        let spike_x = exp(-abs(in.uv.y) * 28.0) * exp(-abs(in.uv.x) * 1.55);
-        let spike_y = exp(-abs(in.uv.x) * 28.0) * exp(-abs(in.uv.y) * 1.55);
-        let spikes = (spike_x + spike_y) * 0.52;
-        if (d <= 0.62) {
-            let z = sqrt(max(1.0 - (d / 0.62) * (d / 0.62), 0.0));
-            let gran = 0.86 + 0.24 * fbm4(in.uv * 7.5 + vec2<f32>(u.params.y * 0.06, in.extra.y));
-            let limb = mix(0.52, 1.35, pow(z, 0.45));
-            let core_c = mix(in.color, vec3<f32>(1.0, 0.99, 0.96), pow(z, 1.6) * 0.65);
-            return vec4<f32>(aces_tonemap(core_c * gran * limb * 1.35), 1.0);
+        let spike_x = exp(-abs(in.uv.y) * 28.0) * exp(-abs(in.uv.x) * 1.45);
+        let spike_y = exp(-abs(in.uv.x) * 28.0) * exp(-abs(in.uv.y) * 1.45);
+        let spikes = (spike_x + spike_y) * 0.56;
+        if (d <= 0.48) {
+            let z = sqrt(max(1.0 - (d / 0.48) * (d / 0.48), 0.0));
+            let gran = 0.72 + 0.42 * fbm4(in.uv * 11.0 + vec2<f32>(u.params.y * 0.06, in.extra.y));
+            let limb = mix(0.42, 1.18, pow(z, 0.55));
+            let core_c = mix(in.color, vec3<f32>(1.0, 0.98, 0.94), pow(z, 2.4) * 0.42);
+            return vec4<f32>(aces_tonemap(core_c * gran * limb * 1.05), 1.0);
         }
-        let corona = pow(max(1.0 - (d - 0.62) / 1.9, 0.0), 3.6) * 0.62;
+        let corona = pow(max(1.0 - (d - 0.48) / 1.9, 0.0), 3.4) * 0.58;
         let alpha = clamp(corona + spikes, 0.0, 1.0);
         if (alpha < 0.008) { discard; }
-        let col = mix(in.color, vec3<f32>(1.0, 0.98, 0.94), clamp(spikes * 0.8, 0.0, 1.0));
-        return vec4<f32>(aces_tonemap(col * 1.25), alpha);
+        let col = mix(in.color, vec3<f32>(1.0, 0.98, 0.94), clamp(spikes * 0.72, 0.0, 1.0));
+        return vec4<f32>(aces_tonemap(col * 1.15), alpha);
     }
 
     // -------------------------------------------------------------------------
@@ -627,6 +625,11 @@ struct MeshIn {
     @location(2) color: vec4<f32>, // rgb = albedo, a = metallic/specular
 };
 
+struct MeshInst {
+    @location(3) pos_scale: vec4<f32>, // xyz = rel_pos, w = scale
+    @location(4) rot: vec4<f32>,       // x = yaw, y = pitch, z = roll
+};
+
 struct MeshOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_rel: vec3<f32>,
@@ -647,11 +650,11 @@ fn rot_x_vec(v: vec3<f32>, a: f32) -> vec3<f32> {
 }
 
 @vertex
-fn vs_mesh(m: MeshIn) -> MeshOut {
+fn vs_mesh(m: MeshIn, inst: MeshInst) -> MeshOut {
     var out: MeshOut;
-    let p_rot = rot_y_vec(rot_x_vec(m.pos, u.mesh_rot.y), u.mesh_rot.x);
-    let n_rot = rot_y_vec(rot_x_vec(m.normal, u.mesh_rot.y), u.mesh_rot.x);
-    let w_rel = u.mesh_xform.xyz + p_rot * u.mesh_xform.w;
+    let p_rot = rot_y_vec(rot_x_vec(m.pos, inst.rot.y), inst.rot.x);
+    let n_rot = rot_y_vec(rot_x_vec(m.normal, inst.rot.y), inst.rot.x);
+    let w_rel = inst.pos_scale.xyz + p_rot * inst.pos_scale.w;
     out.clip_pos = u.view_proj * vec4<f32>(w_rel, 1.0);
     out.world_rel = w_rel;
     out.world_normal = n_rot;

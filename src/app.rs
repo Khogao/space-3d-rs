@@ -10,9 +10,12 @@ use crate::astro::{
 use crate::galaxy::{generate_andromeda, generate_milky_way, generate_solar_belts};
 use crate::renderer::{
     build_camera_matrices, BodyInstance, CosmicGpuResources, CosmicPaintCallback, LineVertex,
-    Uniforms,
+    MeshInstance, Uniforms,
 };
-use crate::spacecraft_meshes::{build_jwst_mesh, build_parker_mesh, parse_iss_glb, MeshVertex};
+use crate::spacecraft_meshes::{
+    build_hubble_mesh, build_juno_mesh, build_jwst_mesh, build_parker_mesh, build_pioneer_mesh,
+    build_tiangong_mesh, build_voyager_mesh, parse_iss_glb, MeshVertex,
+};
 use crate::wiki_fetch::{WikiCache, WikiLoadState};
 
 const SPEEDS: &[(f64, &str, &str)] = &[
@@ -171,6 +174,62 @@ fn body_gravity_and_day(id: &str) -> Option<(f64, &'static str, &'static str)> {
     })
 }
 
+fn spacecraft_archetype(id: &str) -> u8 {
+    match id {
+        "iss" => 0,
+        "jwst" => 1,
+        "parker" | "solar-orbiter" => 2,
+        "voyager1" | "voyager2" | "osiris-apex" => 3,
+        "hubble" | "chandra" | "tess" | "gaia" | "euclid" => 4,
+        "juno" | "europa-clipper" | "juice" | "lucy" | "psyche-probe" | "bepicolombo" => 5,
+        "pioneer10" | "pioneer11" | "newhorizons" => 6,
+        _ => 7, // tiangong, lro, mro, soho, etc.
+    }
+}
+
+fn is_exoplanet_landmark(id: &str, nm: &str) -> bool {
+    nm.contains("Kepler-")
+        || nm.contains("TRAPPIST-")
+        || nm.contains("WASP-")
+        || nm.contains("TOI-")
+        || nm.contains("HD ")
+        || nm.contains("GJ ")
+        || nm.contains("Gliese ")
+        || nm.contains("Cancri ")
+        || nm.contains("Pegasi ")
+        || nm.contains("Teegarden")
+        || nm.contains("Proxima b")
+        || nm.contains("Proxima d")
+        || nm.contains("Ross 128")
+        || nm.contains("LHS ")
+        || nm.contains("K2-")
+        || nm.contains("PSR B1257")
+        || nm.contains("Exoplanet")
+        || id.ends_with("-b")
+        || id.ends_with("-c")
+        || id.ends_with("-d")
+        || id.ends_with("-e")
+        || id.ends_with("-f")
+}
+
+/// Ray-sphere occlusion check: returns true if a planet at `planet_pos` (radius `planet_r`)
+/// lies strictly between `cam_pos` and `craft_pos`, hiding the spacecraft behind the planet.
+fn occluded_by_sphere(cam_pos: DVec3, craft_pos: DVec3, planet_pos: DVec3, planet_r: f64) -> bool {
+    let to_craft = craft_pos - cam_pos;
+    let dist_craft = to_craft.length();
+    if dist_craft < 1e-12 {
+        return false;
+    }
+    let dir = to_craft / dist_craft;
+    let oc = planet_pos - cam_pos;
+    let t = oc.dot(dir);
+    if t <= 0.0 || t >= dist_craft {
+        return false;
+    }
+    let closest = cam_pos + dir * t;
+    closest.distance_squared(planet_pos) < (planet_r * 0.98) * (planet_r * 0.98)
+}
+
 pub struct Space3DApp {
     bodies: Vec<BodyDef>,
     selected_idx: usize,
@@ -185,6 +244,9 @@ pub struct Space3DApp {
     is_live_now: bool,
     speed_idx: usize,
     prev_speed_idx: usize,
+    custom_speed: Option<f64>,
+    show_custom_speed: bool,
+    custom_speed_input: String,
     epoch_idx: usize,
     last_frame: Instant,
     start_time: Instant,
@@ -228,6 +290,11 @@ impl Space3DApp {
         let m31 = generate_andromeda(32_000);
         let jwst_verts = build_jwst_mesh();
         let parker_verts = build_parker_mesh();
+        let voyager_verts = build_voyager_mesh();
+        let hubble_verts = build_hubble_mesh();
+        let juno_verts = build_juno_mesh();
+        let pioneer_verts = build_pioneer_mesh();
+        let tiangong_verts = build_tiangong_mesh();
         let iss_pending_upload: std::sync::Arc<std::sync::Mutex<Option<Vec<MeshVertex>>>> =
             std::sync::Arc::new(std::sync::Mutex::new(None));
 
@@ -262,9 +329,16 @@ impl Space3DApp {
                 &stars,
                 &belts,
                 &m31,
-                iss_verts_init.as_deref(),
-                &jwst_verts,
-                &parker_verts,
+                [
+                    iss_verts_init.as_deref(),
+                    Some(jwst_verts.as_slice()),
+                    Some(parker_verts.as_slice()),
+                    Some(voyager_verts.as_slice()),
+                    Some(hubble_verts.as_slice()),
+                    Some(juno_verts.as_slice()),
+                    Some(pioneer_verts.as_slice()),
+                    Some(tiangong_verts.as_slice()),
+                ],
             );
             render_state.renderer.write().callback_resources.insert(gpu);
         }
@@ -309,6 +383,7 @@ impl Space3DApp {
             egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(212, 168, 83));
         visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(212, 168, 83, 56);
         visuals.selection.stroke = egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(212, 168, 83));
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.set_visuals(visuals);
 
         let bodies = build_universe_bodies();
@@ -327,6 +402,9 @@ impl Space3DApp {
             is_live_now: true,
             speed_idx: 0,
             prev_speed_idx: 0,
+            custom_speed: None,
+            show_custom_speed: false,
+            custom_speed_input: "86400".to_owned(),
             epoch_idx: 0,
             last_frame: Instant::now(),
             start_time: Instant::now(),
@@ -465,8 +543,8 @@ impl eframe::App for Space3DApp {
         let elapsed_s = now.duration_since(self.start_time).as_secs_f32();
 
         // Advance simulation clock
-        let time_scale = SPEEDS[self.speed_idx].0;
-        if self.is_live_now && self.speed_idx == 0 {
+        let time_scale = self.custom_speed.unwrap_or(SPEEDS[self.speed_idx].0);
+        if self.is_live_now && self.speed_idx == 0 && self.custom_speed.is_none() {
             self.sim_unix_sec = now_unix_sec();
         } else {
             self.sim_unix_sec += dt * time_scale;
@@ -490,14 +568,20 @@ impl eframe::App for Space3DApp {
                     }
                 }
                 if inp.key_pressed(egui::Key::OpenBracket) || inp.key_pressed(egui::Key::Comma) {
+                    self.custom_speed = None;
                     self.speed_idx = self.speed_idx.saturating_sub(1);
                     toast_req = Some(("[", if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 }));
                 }
                 if inp.key_pressed(egui::Key::CloseBracket) || inp.key_pressed(egui::Key::Period) {
+                    self.custom_speed = None;
                     self.speed_idx = (self.speed_idx + 1).min(SPEEDS.len() - 2);
                     toast_req = Some(("]", if self.vi_lang { SPEEDS[self.speed_idx].1 } else { SPEEDS[self.speed_idx].2 }));
                 }
+                if inp.key_pressed(egui::Key::S) {
+                    self.show_custom_speed = !self.show_custom_speed;
+                }
                 if inp.key_pressed(egui::Key::R) {
+                    self.custom_speed = None;
                     self.epoch_idx = 0;
                     self.sim_unix_sec = now_unix_sec();
                     self.is_live_now = true;
@@ -676,32 +760,8 @@ impl eframe::App for Space3DApp {
                     self.iss_ready = true;
                 }
 
-                // Determine if a close-up 3D PBR spacecraft mesh (ISS / JWST / Parker) should render
-                let mut active_mesh_id: u8 = 0;
-                let mut active_mesh_body_idx: Option<usize> = None;
-                let mut mesh_xform = [0.0_f32; 4];
-                let mut mesh_rot = [0.0_f32; 4];
-                {
-                    let sb = &self.bodies[self.selected_idx];
-                    let (pos_ly, exists) = positions[self.selected_idx];
-                    if exists && self.cam_dist_ly < sb.vis_radius_ly * 60.0 {
-                        let mid = match sb.id {
-                            "iss" if self.iss_ready => 1,
-                            "jwst" => 2,
-                            "parker" => 3,
-                            _ => 0,
-                        };
-                        if mid > 0 {
-                            active_mesh_id = mid;
-                            active_mesh_body_idx = Some(self.selected_idx);
-                            let rel = (pos_ly - cam_pos).as_vec3();
-                            mesh_xform = [rel.x, rel.y, rel.z, (sb.vis_radius_ly * 1.15) as f32];
-                            mesh_rot = [elapsed_s * 0.14, 0.22, 0.0, 1.0];
-                        }
-                    }
-                }
-
-                // Build floating-origin f32 body instances (sorted back-to-front)
+                // Multi-instance 3D PBR spacecraft draws (ALL 25 spacecraft render in true 3D, zero 2D billboards!)
+                let mut mesh_draws: Vec<(u8, MeshInstance)> = Vec::with_capacity(28);
                 let mut body_insts: Vec<(f64, BodyInstance)> = Vec::with_capacity(self.bodies.len() + 4);
 
                 // Volumetric Galactic Core Warm Glow (style 10) + Fermi Bubbles (style 11) in Milky Way view!
@@ -737,7 +797,7 @@ impl eframe::App for Space3DApp {
 
                 for (i, b) in self.bodies.iter().enumerate() {
                     let (pos_ly, exists) = positions[i];
-                    if !exists || active_mesh_body_idx == Some(i) {
+                    if !exists {
                         continue;
                     }
                     if b.parent_idx.is_some() && self.cam_dist_ly > 15.0 {
@@ -759,8 +819,41 @@ impl eframe::App for Space3DApp {
                         }
                     }
 
+                    // Render ALL 25 spacecraft as true 3D PBR instanced meshes (with planet occlusion!)
+                    if b.kind == BodyKind::Spacecraft {
+                        let arch = spacecraft_archetype(b.id);
+                        if arch != 0 || self.iss_ready {
+                            // Hide spacecraft if occluded behind its parent planet (e.g. ISS behind Earth)
+                            let mut occluded = false;
+                            if let Some(pidx) = b.parent_idx {
+                                if pidx != 1 {
+                                    let ppos = positions[pidx].0;
+                                    let prad = self.bodies[pidx].vis_radius_ly;
+                                    occluded = occluded_by_sphere(cam_pos, pos_ly, ppos, prad);
+                                }
+                            }
+                            if !occluded {
+                                let rel = (pos_ly - cam_pos).as_vec3();
+                                // Orient spacecraft naturally in world space (never camera-facing!)
+                                let to_sun = (sun_pos - pos_ly).as_vec3();
+                                let yaw = to_sun.x.atan2(to_sun.z) + (i as f32) * 0.35;
+                                let pitch = if b.id == "iss" { 0.18 } else { 0.25 };
+                                let scale = (b.vis_radius_ly * if i == self.selected_idx { 1.15 } else { 0.95 }) as f32;
+                                mesh_draws.push((
+                                    arch,
+                                    MeshInstance {
+                                        pos_scale: [rel.x, rel.y, rel.z, scale],
+                                        rot: [yaw, pitch, 0.0, 0.0],
+                                    },
+                                ));
+                            }
+                            continue;
+                        }
+                    }
+
                     let rel = pos_ly - cam_pos;
                     let dist = rel.length();
+                    let is_exo = b.kind == BodyKind::Landmark && is_exoplanet_landmark(b.id, b.name_en);
                     let style_id = match b.id {
                         "sun" => 1.0,
                         "earth" => 2.0,
@@ -768,6 +861,7 @@ impl eframe::App for Space3DApp {
                         "sgr-a" | "cygnus-x1" | "gaia-bh1" | "gaia-bh2" | "gaia-bh3"
                         | "v616-mon" | "grs1915" | "ss433" | "gro1655" | "cygnus-x3" => 4.0,
                         _ if b.kind == BodyKind::Spacecraft => 9.0,
+                        _ if is_exo => 0.0, // Real 3D textured raycast exoplanet!
                         _ if b.kind == BodyKind::Landmark => {
                             let id = b.id;
                             let nm = b.name_en;
@@ -811,6 +905,12 @@ impl eframe::App for Space3DApp {
                         "uranus" => (10.0, -17.2400, 97.77, 0.38),
                         "neptune" => (11.0, 16.1100, 28.32, 0.42),
                         "pluto" => (6.0, -153.290, 122.50, 0.12),
+                        _ if is_exo => {
+                            // Deterministic realistic planet texture tile for each exoplanet
+                            let tiles = [1.0_f32, 2.0, 7.0, 8.0, 9.0, 10.0, 11.0];
+                            let tile = tiles[i % tiles.len()];
+                            (tile, 18.0 + (i % 20) as f64, 14.0, 0.42)
+                        }
                         _ => (-1.0, 24.0, 0.0, 0.0),
                     };
                     let spin_rad = if style_id >= 6.0 {
@@ -956,6 +1056,26 @@ impl eframe::App for Space3DApp {
                         if hrs > 0 { format!("{}h ", hrs) } else { String::new() },
                         mins, secs, nxt, rem
                     ));
+                } else if self.visual_mode == VisualMode::LightWave && self.cam_dist_ly >= 40.0 {
+                    // Milky Way Radio / Light Sphere expanding from Solar System at real c (1 ly/yr!)
+                    let yr_since_radio = (sim_year - 1900.0).max(1.0);
+                    let r_ly = (yr_since_radio % 50_000.0).max(20.0);
+                    push_circle_lines(&mut lines, sun_pos, cam_pos, r_ly, 0.0, 128, [0.996, 0.941, 0.541, 0.88]);
+                    let segs = 72;
+                    for s in 0..segs {
+                        let a0 = (s as f64 / segs as f64) * std::f64::consts::TAU;
+                        let a1 = ((s + 1) as f64 / segs as f64) * std::f64::consts::TAU;
+                        let c = [0.996, 0.941, 0.541, 0.26];
+                        let p0 = (sun_pos + DVec3::new(a0.cos() * r_ly, a0.sin() * r_ly, 0.0) - cam_pos).as_vec3().to_array();
+                        let p1 = (sun_pos + DVec3::new(a1.cos() * r_ly, a1.sin() * r_ly, 0.0) - cam_pos).as_vec3().to_array();
+                        lines.push(LineVertex { rel_pos: p0, color: c });
+                        lines.push(LineVertex { rel_pos: p1, color: c });
+                    }
+                    light_status_str = Some(if self.vi_lang {
+                        format!("Bong bóng ánh sáng (c): {:.1} ly từ Trái Đất", r_ly)
+                    } else {
+                        format!("Light Sphere (c): {:.1} ly from Earth", r_ly)
+                    });
                 }
 
                 // Visual Mode: Habitable Zone & Frost Line (SS) / Galactic Habitable Zone (MW)
@@ -1111,8 +1231,6 @@ impl eframe::App for Space3DApp {
                         self.cam_dist_ly as f32,
                     ],
                     m31_offset,
-                    mesh_xform,
-                    mesh_rot,
                 };
 
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(
@@ -1122,7 +1240,7 @@ impl eframe::App for Space3DApp {
                         bodies: gpu_bodies,
                         lines,
                         draw_stars: true,
-                        active_mesh_id,
+                        mesh_draws,
                         upload_iss,
                     },
                 ));
@@ -1873,6 +1991,52 @@ impl eframe::App for Space3DApp {
                 });
         }
 
+        // --- CUSTOM SPEED POPOVER (S key) ---
+        if self.show_custom_speed {
+            egui::Area::new(egui::Id::new("custom_speed_modal"))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::window(ui.style())
+                        .fill(egui::Color32::from_rgba_unmultiplied(11, 13, 18, 248))
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(212, 168, 83, 150)))
+                        .corner_radius(10.0)
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            ui.set_width(if is_mobile { screen_rect.width() - 40.0 } else { 320.0 });
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(if self.vi_lang { "Tốc độ tùy chỉnh (giây mô phỏng / giây thực)" } else { "Custom Time Speed (sim sec / real sec)" }).strong().size(12.5).color(egui::Color32::from_rgb(212, 168, 83)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() { self.show_custom_speed = false; }
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let resp = ui.add(egui::TextEdit::singleline(&mut self.custom_speed_input).desired_width(150.0));
+                                let apply = ui.button(if self.vi_lang { "Áp dụng" } else { "Apply" }).clicked()
+                                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                if apply {
+                                    if let Ok(v) = self.custom_speed_input.trim().parse::<f64>() {
+                                        if v.is_finite() && v >= 0.0 {
+                                            self.custom_speed = Some(v.clamp(0.0, 1e16));
+                                            self.is_live_now = false;
+                                            self.show_custom_speed = false;
+                                        }
+                                    }
+                                }
+                                if ui.button("1× Live").clicked() {
+                                    self.custom_speed = None;
+                                    self.speed_idx = 0;
+                                    self.is_live_now = true;
+                                    self.show_custom_speed = false;
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(if self.vi_lang { "Ví dụ: 3600 (1 giờ/s), 86400 (1 ngày/s), 31557600 (1 năm/s)" } else { "Examples: 3600 (1 hr/s), 86400 (1 day/s), 31557600 (1 yr/s)" }).size(10.5).color(egui::Color32::from_rgb(139, 149, 165)));
+                        });
+                });
+        }
+
         // --- '?' CHEAT-SHEET MODAL ---
         if self.show_shortcuts_modal {
             egui::Area::new(egui::Id::new("sc_modal"))
@@ -1994,7 +2158,8 @@ impl eframe::App for Space3DApp {
                                     .show_ui(ui, |ui| {
                                         for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
                                             let t = if self.vi_lang { *vi } else { *en };
-                                            if ui.selectable_label(self.speed_idx == idx, t).clicked() {
+                                            if ui.selectable_label(self.custom_speed.is_none() && self.speed_idx == idx, t).clicked() {
+                                                self.custom_speed = None;
                                                 self.speed_idx = idx;
                                                 if idx != 0 { self.is_live_now = false; }
                                             }
@@ -2021,7 +2186,8 @@ impl eframe::App for Space3DApp {
                                     .show_ui(ui, |ui| {
                                         for (idx, (_, vi, en)) in SPEEDS.iter().enumerate() {
                                             let t = if self.vi_lang { *vi } else { *en };
-                                            if ui.selectable_label(self.speed_idx == idx, t).clicked() {
+                                            if ui.selectable_label(self.custom_speed.is_none() && self.speed_idx == idx, t).clicked() {
+                                                self.custom_speed = None;
                                                 self.speed_idx = idx;
                                                 if idx != 0 { self.is_live_now = false; }
                                             }
