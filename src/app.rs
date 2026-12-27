@@ -359,28 +359,47 @@ impl Space3DApp {
         }
         cc.egui_ctx.set_fonts(fonts);
 
-        // Exact HTML Obsidian-Glass Observatory Palette (#040507, rgba(10,12,16,0.90), #eceff4, #d4a853)
+        // Exact HTML Obsidian-Glass Observatory Palette + Concentric Radii & Layered Depth Shadows
         let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 232);
-        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 228);
+        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 236);
+        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(10, 12, 16, 232);
         visuals.override_text_color = Some(egui::Color32::from_rgb(236, 239, 244));
+        visuals.window_shadow = egui::Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(150),
+        };
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(140),
+        };
+        visuals.menu_corner_radius = egui::CornerRadius::same(8);
+        let btn_radius = egui::CornerRadius::same(7);
+        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
         visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgba_unmultiplied(14, 17, 23, 230);
         visuals.widgets.noninteractive.bg_stroke =
             egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36));
-        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(22, 26, 36, 220);
-        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgba_unmultiplied(22, 26, 36, 220);
+        visuals.widgets.inactive.corner_radius = btn_radius;
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(22, 26, 36, 224);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgba_unmultiplied(22, 26, 36, 224);
         visuals.widgets.inactive.bg_stroke =
             egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42));
         visuals.widgets.inactive.fg_stroke =
             egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(236, 239, 244));
-        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(36, 42, 56, 240);
-        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgba_unmultiplied(36, 42, 56, 240);
+        visuals.widgets.hovered.corner_radius = btn_radius;
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(36, 42, 56, 244);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgba_unmultiplied(36, 42, 56, 244);
         visuals.widgets.hovered.bg_stroke =
             egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(212, 168, 83));
-        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(54, 44, 22, 240);
-        visuals.widgets.active.bg_fill = egui::Color32::from_rgba_unmultiplied(54, 44, 22, 240);
+        visuals.widgets.active.corner_radius = btn_radius;
+        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(54, 44, 22, 244);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgba_unmultiplied(54, 44, 22, 244);
         visuals.widgets.active.bg_stroke =
             egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(212, 168, 83));
+        visuals.widgets.open.corner_radius = btn_radius;
         visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(212, 168, 83, 56);
         visuals.selection.stroke = egui::Stroke::new(1.1_f32, egui::Color32::from_rgb(212, 168, 83));
         cc.egui_ctx.set_theme(egui::Theme::Dark);
@@ -687,13 +706,13 @@ impl eframe::App for Space3DApp {
         let is_short = screen_rect.height() < 540.0;
         let is_ultrawide = screen_aspect > 2.05 && !is_short;
 
-        // Larger touch targets on iPhone 14 Pro Max so taps never miss!
+        // Larger touch targets on iPhone/iPad compact mode (>= 40pt hit area per UI craft spec)
         ctx.style_mut(|s| {
-            s.spacing.interact_size.y = if is_mobile { 38.0 } else { 26.0 };
+            s.spacing.interact_size.y = if is_mobile { 40.0 } else { 28.0 };
             s.spacing.button_padding = if is_mobile {
-                egui::vec2(10.0, 7.0)
+                egui::vec2(11.0, 8.0)
             } else {
-                egui::vec2(8.0, 4.0)
+                egui::vec2(9.0, 4.5)
             };
         });
 
@@ -1718,9 +1737,9 @@ impl eframe::App for Space3DApp {
                                         let scale = (max_w / sz.x.max(1.0)).min(max_h / sz.y.max(1.0)).min(1.0);
                                         let draw_sz = sz * scale;
                                         egui::Frame::NONE
-                                            .fill(egui::Color32::from_rgba_unmultiplied(4, 6, 10, 220))
-                                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36)))
-                                            .corner_radius(6.0)
+                                            .fill(egui::Color32::from_rgba_unmultiplied(4, 6, 10, 228))
+                                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 30)))
+                                            .corner_radius(8.0) // concentric: inner(4) + margin(4) = 8
                                             .inner_margin(4.0)
                                             .show(ui, |ui| {
                                                 ui.set_width(max_w);
