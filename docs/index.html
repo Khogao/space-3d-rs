@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Space 3D RS // Unified f64 Milky Way &amp; Solar System (Rust wgpu)</title>
@@ -10,7 +10,7 @@
 <script type="module">
 import init, * as bindings from './space-3d-rs-85fa744840f095ed.js';
 
-const wasm = await init({ module_or_path: './space-3d-rs-109f736070525a3_bg.wasm' });
+const wasm = await init({ module_or_path: './space-3d-rs-e9aa88b88ec8d886_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -39,7 +39,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       z-index: 99;
     }
   </style>
-<link rel="modulepreload" href="./space-3d-rs-85fa744840f095ed.js" crossorigin="anonymous" integrity="sha384-7motglBZ3hE5KJfD9FoA2jADJxksGdQNnmDLbqlWkV5dqB0AcNc5A/FKFI1OXVzf"><link rel="preload" href="./space-3d-rs-109f736070525a3_bg.wasm" crossorigin="anonymous" integrity="sha384-hGxgb4FG4DWCkjvLbh0ZJ41m5YJtWZIr6NGmTS2Kd1m7XN1MfrTfze8rF7LFJSwo" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./space-3d-rs-85fa744840f095ed.js" crossorigin="anonymous" integrity="sha384-7motglBZ3hE5KJfD9FoA2jADJxksGdQNnmDLbqlWkV5dqB0AcNc5A/FKFI1OXVzf"><link rel="preload" href="./space-3d-rs-e9aa88b88ec8d886_bg.wasm" crossorigin="anonymous" integrity="sha384-wCB+lMEVlAZrsde8r1P2Gad/AfMLUTFad2/ZML4+rG5+1f8dGE78jrAIrY2ZGm8Q" as="fetch" type="application/wasm"></head>
 <body>
   <div id="loading">
     <div>SPACE 3D RS // RUST + WGPU</div>
