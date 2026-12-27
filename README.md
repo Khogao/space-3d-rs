@@ -2,7 +2,8 @@
 
 100% pure Rust + WGSL codebase compiled to **Native Metal** (Apple Silicon, 1.2M GPU stars at 120 FPS) and **WebAssembly** (`docs/`, 4.8 MB `wasm-opt`, runs directly on iPhone Safari & Desktop browsers).
 
-**Live Web / iPhone App:** https://khogao.github.io/space-3d-rs/
+**Live Web / iPhone App:** https://khogao.github.io/space-3d-rs/  
+**Mandatory Multi-Screen & Aspect-Ratio Spec:** [REQUIREMENTS.md](./REQUIREMENTS.md)
 
 ## Highlights
 - **Single Unified `f64` Floating-Origin 3D Space:** Scroll or pinch seamlessly across 10 orders of magnitude — from **ISS (408 km)** & **Earth** → **Solar System** → **Orion Spur** → **Sagittarius A* Core** → **105,700 ly Milky Way & Magellanic Clouds** with zero `f32` jitter.

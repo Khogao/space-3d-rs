@@ -855,6 +855,20 @@ pub fn build_camera_matrices(
     // Adaptive dynamic near/far clip plane across 10 orders of magnitude (ISS -> Milky Way!)
     let near = (dist_ly * 0.002).clamp(1e-7, 100.0) as f32;
     let far = (dist_ly * 80.0).max(350_000.0) as f32;
-    let proj = Mat4::perspective_rh(48.0f32.to_radians(), aspect.max(0.2), near, far);
+    // Adaptive FOV across all aspect ratios:
+    // - Portrait phones/tablets (< 0.85): widen vertical FOV up to 62° so horizontal scene isn't cropped
+    // - Standard 16:9 / 16:10 / 4:3: keep 48°
+    // - Ultrawide 21:9 & Super-Ultrawide 32:9 (> 2.05): gently narrow down to 42° to prevent fisheye edges
+    let asp = aspect.max(0.2);
+    let fov_deg = if asp < 0.85 {
+        let t = ((0.85 - asp) / 0.45).clamp(0.0, 1.0);
+        48.0 + t * 14.0
+    } else if asp > 2.05 {
+        let t = ((asp - 2.05) / 1.50).clamp(0.0, 1.0);
+        48.0 - t * 6.0
+    } else {
+        48.0
+    };
+    let proj = Mat4::perspective_rh(fov_deg.to_radians(), asp, near, far);
     (cam_pos, proj * view, right, up)
 }

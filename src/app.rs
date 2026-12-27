@@ -678,7 +678,14 @@ impl eframe::App for Space3DApp {
         self.cam_dist_ly = (log_cur + (log_des - log_cur) * (dt * 6.0).min(1.0)).exp();
 
         let screen_rect = ctx.screen_rect();
-        let is_mobile = screen_rect.width() < 760.0;
+        let screen_aspect = screen_rect.width() / screen_rect.height().max(1.0);
+        // Multi-resolution & aspect-ratio breakpoints (see REQUIREMENTS.md):
+        // - is_mobile (compact): iPhone Portrait & Landscape, iPad Portrait (<900w or <520h)
+        // - is_short: landscape phones (<540h)
+        // - is_ultrawide: 21:9 / 32:9 ultrawide displays (>2.05 aspect)
+        let is_mobile = screen_rect.width() < 900.0 || screen_rect.height() < 520.0;
+        let is_short = screen_rect.height() < 540.0;
+        let is_ultrawide = screen_aspect > 2.05 && !is_short;
 
         // Larger touch targets on iPhone 14 Pro Max so taps never miss!
         ctx.style_mut(|s| {
@@ -1254,7 +1261,7 @@ impl eframe::App for Space3DApp {
                 let fast_ss_overview = !in_galactic && self.selected_idx == 1 && time_scale >= 2_592_000.0;
 
                 if !self.cinema_mode {
-                    let max_labels = if is_mobile { 13 } else { 22 };
+                    let max_labels = if is_mobile { 13 } else if is_ultrawide { 28 } else { 22 };
                     let font_id = egui::FontId::proportional(if is_mobile { 11.0 } else { 11.5 });
                     let mut cand: Vec<(u8, f64, usize)> = Vec::with_capacity(64);
                     for (i, b) in self.bodies.iter().enumerate() {
@@ -1659,11 +1666,17 @@ impl eframe::App for Space3DApp {
                     .corner_radius(if is_mobile { 14.0 } else { 8.0 })
                     .inner_margin(12.0)
                     .show(ui, |ui| {
-                        let panel_w = if is_mobile { screen_rect.width() - 20.0 } else { 356.0 };
-                        let body_h = if is_mobile {
-                            (screen_rect.height() * 0.58).clamp(320.0, 560.0)
+                        let panel_w = if is_mobile {
+                            (screen_rect.width() - 20.0).min(460.0)
                         } else {
-                            (screen_rect.height() - 180.0).max(320.0)
+                            356.0
+                        };
+                        let body_h = if is_short {
+                            (screen_rect.height() - 120.0).clamp(180.0, 320.0)
+                        } else if is_mobile {
+                            (screen_rect.height() * 0.56).clamp(280.0, 560.0)
+                        } else {
+                            (screen_rect.height() - 180.0).clamp(320.0, 760.0)
                         };
                         ui.set_width(panel_w);
 
