@@ -914,7 +914,7 @@ impl eframe::App for Space3DApp {
                         _ => (-1.0, 24.0, 0.0, 0.0),
                     };
                     let spin_rad = if style_id >= 6.0 {
-                        (i as f32) * 1.618_034
+                        (i as f32) * 2.399_963
                     } else if b.id == "earth" {
                         let utc_sec = self.sim_unix_sec.rem_euclid(86400.0);
                         let subsolar_lon = (12.0 - utc_sec / 3600.0) * 15.0_f64.to_radians();
@@ -1327,7 +1327,7 @@ impl eframe::App for Space3DApp {
                         if !is_sel && placed_lbls.iter().any(|r| r.intersects(pill.expand(3.0))) {
                             continue;
                         }
-                        let is_hov = hover_pt.map_or(false, |hp| pill.expand(2.0).contains(hp));
+                        let is_hov = hover_pt.is_some_and(|hp| pill.expand(2.0).contains(hp));
                         placed_lbls.push(pill);
                         clickable_lbls.push((i, pill));
                         painter.rect(
@@ -1367,7 +1367,7 @@ impl eframe::App for Space3DApp {
                                 let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
                                 let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
                                 let d = pt.distance(egui::pos2(sx, sy));
-                                if d <= rad && best.map_or(true, |(_, bd)| d < bd) {
+                                if d <= rad && best.is_none_or(|(_, bd)| d < bd) {
                                     best = Some((i, d));
                                 }
                             }
@@ -1467,7 +1467,7 @@ impl eframe::App for Space3DApp {
         let live_ok = self.is_live_now && self.speed_idx == 0;
 
         egui::Area::new(egui::Id::new("hud_top"))
-            .fixed_pos(egui::pos2(10.0, if is_mobile { 14.0 } else { 14.0 }))
+            .fixed_pos(egui::pos2(10.0, 14.0))
             .show(ctx, |ui| {
                 egui::Frame::window(ui.style())
                     .corner_radius(if is_mobile { 12.0 } else { 8.0 })
@@ -2113,7 +2113,7 @@ impl eframe::App for Space3DApp {
                                         let nxt = (self.epoch_idx + 1) % EPOCHS.len();
                                         self.apply_epoch(nxt);
                                     }
-                                    if ui.button(if self.vi_lang { "Cinema" } else { "Cinema" }).clicked() {
+                                    if ui.button("Cinema").clicked() {
                                         self.cinema_mode = true;
                                         self.show_mobile_more = false;
                                     }

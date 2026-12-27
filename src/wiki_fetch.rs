@@ -156,6 +156,14 @@ fn resolve_wiki_title(id: &str, name_vi: &str, name_en: &str, vi_lang: bool) -> 
     name_en.split(" (").next().unwrap_or(name_en).trim().to_owned()
 }
 
+pub type WikiSnapshot = (
+    WikiLoadState,
+    Option<egui::TextureHandle>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 impl WikiCache {
     pub fn key(id: &str, vi_lang: bool) -> String {
         format!("{}:{}", if vi_lang { "vi" } else { "en" }, id)
@@ -323,12 +331,7 @@ impl WikiCache {
     }
 
     /// Upload any pending decoded image to GPU texture on the UI thread, and return a snapshot for rendering.
-    pub fn snapshot(
-        &self,
-        ctx: &egui::Context,
-        id: &str,
-        vi_lang: bool,
-    ) -> Option<(WikiLoadState, Option<egui::TextureHandle>, Option<String>, Option<String>, Option<String>)> {
+    pub fn snapshot(&self, ctx: &egui::Context, id: &str, vi_lang: bool) -> Option<WikiSnapshot> {
         let key = Self::key(id, vi_lang);
         let mut map = self.inner.lock().unwrap();
         let entry = map.get_mut(&key)?;

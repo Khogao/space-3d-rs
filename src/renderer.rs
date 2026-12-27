@@ -695,7 +695,7 @@ impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
                     let need_recreate = gpu
                         .mesh_target
                         .as_ref()
-                        .map_or(true, |t| t.size != [w, h]);
+                        .is_none_or(|t| t.size != [w, h]);
                     if need_recreate {
                         let color_tex = device.create_texture(&wgpu::TextureDescriptor {
                             label: Some("mesh_offscreen_color"),
@@ -766,8 +766,7 @@ impl egui_wgpu::CallbackTrait for CosmicPaintCallback {
                         pass.set_pipeline(&gpu.mesh_pipeline);
                         pass.set_bind_group(0, &gpu.bind_group, &[]);
                         pass.set_vertex_buffer(1, gpu.mesh_inst_buf.slice(..));
-                        for g in 0..num_groups {
-                            let (arch, start, end) = ranges[g];
+                        for &(arch, start, end) in ranges.iter().take(num_groups) {
                             if let Some((ref buf, count)) = gpu.meshes[arch as usize] {
                                 if count >= 3 {
                                     pass.set_vertex_buffer(0, buf.slice(..));

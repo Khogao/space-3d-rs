@@ -62,7 +62,7 @@ pub fn parse_iss_glb(bytes: &[u8]) -> Option<Vec<MeshVertex>> {
         out: &mut Vec<MeshVertex>,
     ) {
         if let Some(name) = node.name() {
-            if ORPHAN_ISS_NODES.iter().any(|&o| o == name) {
+            if ORPHAN_ISS_NODES.contains(&name) {
                 return;
             }
         }
@@ -85,7 +85,7 @@ pub fn parse_iss_glb(bytes: &[u8]) -> Option<Vec<MeshVertex>> {
                 };
                 let color = iss_material_color(prim.material().name());
 
-                for tri in indices.chunks_exact(3) {
+                for tri in indices.as_chunks::<3>().0 {
                     let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                     if i0 >= positions.len() || i1 >= positions.len() || i2 >= positions.len() {
                         continue;

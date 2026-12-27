@@ -1,3 +1,4 @@
+#![allow(clippy::approx_constant)] // 10 Hygiea semi-major axis is 3.142 AU, not pi
 use crate::astro::{BodyDef, BodyKind, SS_UNIT_LY};
 
 /// 80+ extra Solar System POIs (combined with 28 core SS bodies in astro.rs => 105+ SS POIs total!)
@@ -87,7 +88,7 @@ const EXTRA_SS: &[SsRow] = &[
     ("pallas", "Tiểu hành tinh 2 Pallas", "2 Pallas", BodyKind::Dwarf, [0.70, 0.72, 0.76], 0.25, 2.77, 26.2, 1686.0, 310.0, 0.231, 34.83, 173.1, 310.0, 1, None,
      "2,77 AU · Tiểu hành tinh lớn thứ 3 Vành đai đá, quỹ đạo nghiêng cực lớn 34,8°.",
      "2.77 AU · Third-largest main-belt asteroid on a steeply inclined 34.8° orbit."),
-    ("hygiea", "Tiểu hành tinh 10 Hygiea", "10 Hygiea", BodyKind::Dwarf, [0.56, 0.58, 0.60], 0.24, 3.14, 27.6, 2033.0, 48.0, 0.112, 3.83, 283.2, 312.3, 1, None,
+    ("hygiea", "Tiểu hành tinh 10 Hygiea", "10 Hygiea", BodyKind::Dwarf, [0.56, 0.58, 0.60], 0.24, 3.142, 27.6, 2033.0, 48.0, 0.112, 3.83, 283.2, 312.3, 1, None,
      "3,14 AU · Tiểu hành tinh lớn thứ 4 và gần hình cầu nhất, ứng viên hành tinh lùn nhỏ nhất.",
      "3.14 AU · Fourth-largest asteroid and nearly spherical dwarf-planet candidate."),
     ("juno-ast", "Tiểu hành tinh 3 Juno", "3 Juno", BodyKind::Dwarf, [0.74, 0.72, 0.68], 0.20, 2.67, 25.1, 1594.0, 125.0, 0.256, 12.98, 169.8, 248.1, 1, None,

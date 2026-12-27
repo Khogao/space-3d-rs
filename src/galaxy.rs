@@ -68,7 +68,7 @@ pub fn generate_milky_way(count: usize) -> Vec<StarVertex> {
 
     // 2 major arms (Scutum-Centaurus, Perseus) + 2 secondary arms (Sagittarius, Norma)
     // Realistic ~13 deg logarithmic pitch angle (pitch_b = 2.15, NOT a tight snail coil!)
-    let arm_offsets: [f32; 4] = [0.0, 1.65, 3.14, 4.75];
+    let arm_offsets: [f32; 4] = [0.0, 1.65, std::f32::consts::PI, 4.75];
     let arm_max_r: [f32; 4] = [56_000.0, 48_000.0, 58_000.0, 46_000.0];
     let pitch_b: f32 = 2.18;
     let bar_angle: f32 = 0.47; // ~27°
